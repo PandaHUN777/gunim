@@ -106,6 +106,17 @@ var optionTypes = func() bool {
 // onApple says the browser's shortcuts are Command's.
 var onApple = applePlatform(platformName())
 
+// onIOS says the page runs on an iPhone or an iPad. An iPad says it is a Mac, and
+// only its touch screen tells it from one.
+var onIOS = func() bool {
+	p := platformName()
+	if !strings.HasPrefix(p, "Mac") {
+		return strings.HasPrefix(p, "iP")
+	}
+	touches := js.Global().Get("navigator").Get("maxTouchPoints")
+	return touches.Type() == js.TypeNumber && touches.Int() > 1
+}()
+
 // platformName is what the browser says it runs on. Android calls itself Linux as a
 // platform, and its name is in the browser's own.
 func platformName() string {
