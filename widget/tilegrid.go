@@ -32,7 +32,9 @@ var (
 // dozen on screen do. With Aspect set it lays the tiles out in justified rows instead, each tile its own shape.
 //
 // It selects as a [DataGrid] with Multi does: a click, Ctrl and Shift with a click, the arrow keys in two
-// directions, Page Up and Page Down, Home and End, and Ctrl+A. A drag from empty space draws a band that selects
+// directions, Page Up and Page Down, Home and End, and Ctrl+A. The arrows, Home and End with Ctrl move the keyboard
+// and leave the selection as it is; Ctrl+Space then adds the tile the keyboard is on or takes it away, and Space adds it when it
+// is not selected. A drag from empty space draws a band that selects
 // the tiles it touches. When the tiles change size or the grid its width, the tiles spring to their new places.
 type TileGrid struct {
 	scrolling
@@ -97,16 +99,19 @@ type TileGrid struct {
 
 	// cols, left and step are the columns, the left edge of the first and the room from one tile to the next, as
 	// last laid out.
-	cols       int
-	left, pad  float32
-	step       geom.Size
-	live       map[int]*tileCell
-	built      [2]int
-	runs       [][2]int
-	cursor     int
-	anchor     int
-	focused    bool
-	cue        ringCue
+	cols      int
+	left, pad float32
+	step      geom.Size
+	live      map[int]*tileCell
+	built     [2]int
+	runs      [][2]int
+	cursor    int
+	anchor    int
+	focused   bool
+	cue       ringCue
+	// keyed is set from when Ctrl moves the keyboard until a press of the pointer, and outlines the tile the
+	// keyboard is on though the focus rings do not show.
+	keyed      bool
 	hover      int
 	banding    bool
 	bandFrom   geom.Point
@@ -428,6 +433,7 @@ func (g *TileGrid) Handle(e input.Event, u *gunim.UI) bool {
 		}
 		return g.handle(e, u)
 	case input.PointerDown:
+		g.keyed = false
 		return g.press(e, u)
 	case input.PointerMove:
 		if g.banding {
@@ -570,16 +576,76 @@ func (g *TileGrid) key(e input.KeyPress, u *gunim.UI) bool {
 			g.setRuns([][2]int{{0, g.n}}, u)
 			return true
 		}
+		if e.Mods == input.ModControl {
+			return g.cursorKey(e, u)
+		}
 		return false
 	}
-	l := g.lay
-	pageRows := max(1, int(g.viewport/max(l.rowStep(), 1)))
-	at := g.cursor
-	gap := at < 0 && g.gap > 0 && g.gap-1 <= g.n
+	if e.Key == input.KeySpace && e.Mods == 0 && g.cursor >= 0 && !hasRun(g.runs, g.cursor) {
+		// Space selects the tile the keyboard was moved to with Ctrl.
+		g.keyed = true
+		g.typed.tookSpace()
+		g.toggle(g.cursor, u)
+		return true
+	}
+	at, gap := g.keyFrom()
+	to, moves := g.keyTo(e.Key, at, gap)
+	switch {
+	case moves:
+	case e.Key == input.KeyEnter, e.Key == input.KeyKPEnter:
+		if g.cursor < 0 || g.OnActivate == nil {
+			return false
+		}
+		act(u, g, gunim.CuePress, g.OnActivate, g.cursor)
+		return true
+	case e.Key == input.KeyEscape:
+		if !g.TakesEscape(u) {
+			return false
+		}
+		g.setCursor(-1, u)
+		g.setRuns(nil, u)
+		return true
+	default:
+		return false
+	}
+	if g.n == 0 {
+		return true
+	}
+	g.setCursor(to, u)
+	if e.Mods.Has(input.ModShift) {
+		if g.anchor < 0 && gap {
+			g.anchor = to
+		} else if g.anchor < 0 {
+			g.anchor = max(at, 0)
+		}
+		g.setRuns([][2]int{{min(g.anchor, to), max(g.anchor, to) + 1}}, u)
+	} else {
+		g.anchor = to
+		g.setRuns([][2]int{{to, to + 1}}, u)
+	}
+	g.revealNext = to
+	u.Invalidate()
+	return true
+}
+
+// keyFrom returns the tile a key that moves the keyboard moves from, -1 for none, and whether that is the gap where
+// a tile was taken away.
+func (g *TileGrid) keyFrom() (at int, gap bool) {
+	at = g.cursor
+	gap = at < 0 && g.gap > 0 && g.gap-1 <= g.n
 	if gap {
 		at = min(g.gap-1, g.n-1)
+		// Shift selects from the tile the keys reach.
 		g.anchor = -1
 	}
+	return at, gap
+}
+
+// keyTo returns the tile key k moves the keyboard to from at, inside the tiles, and false for a key that does not
+// move it.
+func (g *TileGrid) keyTo(k input.Key, at int, gap bool) (int, bool) {
+	l := g.lay
+	pageRows := max(1, int(g.viewport/max(l.rowStep(), 1)))
 	// rowsBy is the tile rows away from the keyboard's, no further than the first or last row.
 	rowsBy := func(d int) int {
 		if at < 0 || l.rows() == 0 {
@@ -588,7 +654,7 @@ func (g *TileGrid) key(e input.KeyPress, u *gunim.UI) bool {
 		return l.rowsAway(at, d)
 	}
 	var to int
-	switch e.Key {
+	switch k {
 	case input.KeyLeft:
 		to = at - 1
 	case input.KeyRight:
@@ -608,44 +674,55 @@ func (g *TileGrid) key(e input.KeyPress, u *gunim.UI) bool {
 		to = 0
 	case input.KeyEnd:
 		to = g.n - 1
-	case input.KeyEnter, input.KeyKPEnter:
-		if g.cursor < 0 || g.OnActivate == nil {
-			return false
-		}
-		act(u, g, gunim.CuePress, g.OnActivate, g.cursor)
-		return true
-	case input.KeyEscape:
-		if !g.TakesEscape(u) {
-			return false
-		}
-		g.setCursor(-1, u)
-		g.setRuns(nil, u)
-		return true
 	default:
-		return false
-	}
-	if g.n == 0 {
-		return true
+		return 0, false
 	}
 	if at < 0 {
 		to = 0
 	}
-	to = min(max(to, 0), g.n-1)
-	g.setCursor(to, u)
-	if e.Mods.Has(input.ModShift) {
-		if g.anchor < 0 && gap {
-			g.anchor = to
-		} else if g.anchor < 0 {
-			g.anchor = max(at, 0)
+	return min(max(to, 0), max(g.n-1, 0)), true
+}
+
+// cursorKey works a key pressed with Ctrl alone: an arrow, Home or End moves the keyboard and leaves the tiles
+// selected as they are, and Space adds the tile it is on to the selection or takes it away.
+func (g *TileGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
+	if e.Key == input.KeySpace {
+		if g.cursor < 0 {
+			return false
 		}
-		g.setRuns([][2]int{{min(g.anchor, to), max(g.anchor, to) + 1}}, u)
-	} else {
-		g.anchor = to
-		g.setRuns([][2]int{{to, to + 1}}, u)
+		g.keyed = true
+		g.toggle(g.cursor, u)
+		return true
 	}
+	if e.Key == input.KeyPageUp || e.Key == input.KeyPageDown || g.n == 0 {
+		// Ctrl+Page Up and Down are left to the keys around the grid, which switch tabs with them.
+		return false
+	}
+	at, gap := g.keyFrom()
+	to, ok := g.keyTo(e.Key, at, gap)
+	if !ok {
+		return false
+	}
+	g.keyed = true
+	g.setCursor(to, u)
+	// The selection is the same: this tells OnSelect the keyboard moved.
+	g.setRuns(g.runs, u)
 	g.revealNext = to
 	u.Invalidate()
 	return true
+}
+
+// toggle adds tile i to the selection or takes it away, as Ctrl with a click does, and puts the keyboard on it.
+func (g *TileGrid) toggle(i int, u *gunim.UI) {
+	g.setCursor(i, u)
+	g.anchor = i
+	if hasRun(g.runs, i) {
+		g.setRuns(removeRun(g.runs, i), u)
+	} else {
+		g.setRuns(addRun(slices.Clone(g.runs), i, i+1), u)
+	}
+	g.revealNext = i
+	u.Invalidate()
 }
 
 // pick changes the selection for a click on tile i.
@@ -835,7 +912,8 @@ func (g *TileGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 		tc.selected = hasRun(g.runs, i)
 		tc.sel.Animate(map[bool]float32{false: 0, true: 1}[tc.selected], Quick.Get(th))
 		tc.hot.Animate(map[bool]float32{false: 0, true: 1}[i == g.hover && !g.banding], Quick.Get(th))
-		tc.cursor = g.cue.on && i == g.cursor
+		tc.cursor = (g.cue.on || g.keyed) && i == g.cursor
+		tc.cur.Animate(map[bool]float32{false: 0, true: 1}[tc.cursor], Quick.Get(th))
 		r := tc.rect()
 		kid.Layout(gunim.Tight(geom.Sz(max(r.Size().W, 0), max(r.Size().H, 0))))
 		kid.Place(geom.Pt(r.Min.X, r.Min.Y-placed))
@@ -1039,8 +1117,10 @@ type tileCell struct {
 	child          gunim.Node
 	x, y, w, h     *anim.Float
 	fade, sel, hot *anim.Float
-	selected       bool
-	cursor         bool
+	// cur is how far the outline of the tile the keyboard is on has faded in.
+	cur      *anim.Float
+	selected bool
+	cursor   bool
 	// wait holds the tile where it is for a moment, so tiles arriving together go one after another.
 	wait time.Duration
 	// paced says the tile is arriving at the grid's Pace.
@@ -1049,8 +1129,8 @@ type tileCell struct {
 
 func newTileCell(child gunim.Node) *tileCell {
 	c := &tileCell{child: child, x: anim.NewFloat(0), y: anim.NewFloat(0), w: anim.NewFloat(0), h: anim.NewFloat(0),
-		fade: anim.NewFloat(1), sel: anim.NewFloat(0), hot: anim.NewFloat(0)}
-	c.Add(c.x, c.y, c.w, c.h, c.fade, c.sel, c.hot)
+		fade: anim.NewFloat(1), sel: anim.NewFloat(0), hot: anim.NewFloat(0), cur: anim.NewFloat(0)}
+	c.Add(c.x, c.y, c.w, c.h, c.fade, c.sel, c.hot, c.cur)
 	return c
 }
 
@@ -1125,8 +1205,9 @@ func (c *tileCell) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, kids gu
 	if sel := c.sel.Value(); sel > 0.01 {
 		p.RRect(r, radius, paint.Solid(paint.Faded(TileSelected.Get(th), sel)))
 	}
-	if c.cursor {
-		p.RRectStroke(r.Inset(geom.Uniform(0.75)), radius, paint.Solid(color.NRGBA{}), paint.Stroke{Width: 1.5, Color: TileCursor.Get(th)})
+	if cur := min(c.cur.Value(), 1); cur > 0.01 {
+		p.RRectStroke(r.Inset(geom.Uniform(0.75)), radius, paint.Solid(color.NRGBA{}),
+			paint.Stroke{Width: 1.5, Color: paint.Faded(TileCursor.Get(th), cur)})
 	}
 	kids.At(0).Paint(p)
 }

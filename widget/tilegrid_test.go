@@ -481,3 +481,67 @@ func TestTileGridReorderBeforeItsTilesWereLaidOut(t *testing.T) {
 		t.Fatalf("the new tile shows at once, faded in %v", f)
 	}
 }
+
+func TestTileGridCtrlArrowsMoveTheKeyboardAndSpaceSelects(t *testing.T) {
+	g, w, run := tileStage(t, 30)
+	press(w, tileAt(5), 1, 0)
+	run(1)
+	w.Input(input.KeyPress{Key: input.KeyRight, Mods: input.ModControl, Time: time.Now()})
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if got := lastPicked(t, w); !slices.Equal(got.Sel, [][2]int{{5, 6}}) || got.Cursor != 10 {
+		t.Fatalf("Ctrl+Right and Ctrl+Down from 5 sent %+v, want 5 kept and the keyboard on 10", got)
+	}
+	w.Input(input.KeyPress{Key: input.KeySpace, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if got, want := lastPicked(t, w).Sel, [][2]int{{5, 6}, {10, 11}}; !slices.Equal(got, want) {
+		t.Fatalf("Ctrl+Space on 10 selected %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeyLeft, Mods: input.ModControl, Time: time.Now()})
+	w.Input(input.KeyPress{Key: input.KeySpace, Time: time.Now()})
+	run(1)
+	if got, want := lastPicked(t, w).Sel, [][2]int{{5, 6}, {9, 11}}; !slices.Equal(got, want) {
+		t.Fatalf("Space on 9, after Ctrl+Left, selected %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeySpace, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if sel, cur := g.Selected(); !slices.Equal(sel, [][2]int{{5, 6}, {10, 11}}) || cur != 9 {
+		t.Fatalf("Ctrl+Space on 9, selected, left %v with the keyboard on %d", sel, cur)
+	}
+}
+
+func TestTileGridTheKeyboardsOutlineFades(t *testing.T) {
+	g, w, run := tileStage(t, 30)
+	press(w, tileAt(5), 1, 0)
+	run(60)
+	if g.live[5].cur.Value() != 0 {
+		t.Fatal("a click outlined the tile the keyboard is on, with no focus rings showing")
+	}
+	w.Input(input.KeyPress{Key: input.KeyRight, Mods: input.ModControl, Time: time.Now()})
+	// The tiles take their targets as they are laid out, and move the frame after, as their selection does.
+	run(2)
+	if in := g.live[6].cur.Value(); in <= 0 || in >= 1 {
+		t.Fatalf("two frames after Ctrl+Right the outline on 6 is %v in, want fading in", in)
+	}
+	run(60)
+	if from, to := g.live[5].cur.Value(), g.live[6].cur.Value(); from != 0 || to != 1 {
+		t.Fatalf("the outline came to rest %v on 5 and %v on 6, want none and whole", from, to)
+	}
+	press(w, tileAt(8), 1, 0)
+	run(2)
+	if out := g.live[6].cur.Value(); out <= 0 || out >= 1 {
+		t.Fatalf("two frames after a click the outline on 6 is %v in, want fading out", out)
+	}
+}
+
+func TestTileGridCtrlPageKeysAreLeftToTheWindow(t *testing.T) {
+	g, w, run := tileStage(t, 30)
+	press(w, tileAt(5), 1, 0)
+	run(1)
+	sent(w)
+	w.Input(input.KeyPress{Key: input.KeyPageDown, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if _, cur := g.Selected(); cur != 5 || len(sent(w)) != 0 {
+		t.Fatalf("Ctrl+Page Down moved the keyboard to %d; it switches tabs around the grid", cur)
+	}
+}

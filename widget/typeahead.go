@@ -17,7 +17,13 @@ const TypeAheadPause = time.Second
 type TypeAhead struct {
 	text string
 	last time.Time
+	// eat says a Space press was taken for something else, so the space it types is not searched for.
+	eat bool
 }
+
+// tookSpace says the list took the Space just pressed for something else, such as selecting: the space it types
+// is not part of a search. The next key pressed forgets it, for a platform that types none.
+func (a *TypeAhead) tookSpace() { a.eat = true }
 
 // Type adds s, typed at t, and returns the text to find.
 func (a *TypeAhead) Type(s string, t time.Time) string {
@@ -50,11 +56,18 @@ func (a *TypeAhead) take(e input.Event, u *gunim.UI, from gunim.Node, on func(te
 	}
 	switch e := e.(type) {
 	case input.TextInput:
+		if a.eat {
+			a.eat = false
+			if e.Text == " " {
+				return true
+			}
+		}
 		if v := on(a.Type(e.Text, u.Now()), u); v != nil {
 			u.Send(from, v)
 		}
 		return true
 	case input.KeyPress:
+		a.eat = false
 		return e.Key == input.KeySpace && e.Mods == 0 && a.Typing(u.Now())
 	case input.PointerDown:
 		a.Reset()

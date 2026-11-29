@@ -159,7 +159,10 @@ type DataGrid struct {
 	// Multi lets several rows be selected: Ctrl with a click adds a row or
 	// takes it away, Shift with a click or a key selects the rows from the
 	// last one picked, and Ctrl+A selects every row. A click below the
-	// rows clears the selection.
+	// rows clears the selection. Ctrl with the arrows, Home or End moves
+	// the keyboard and leaves the selection as it is;
+	// Ctrl+Space then adds the row the keyboard is on or takes it away,
+	// and Space adds it when it is not selected.
 	Multi bool
 	// OnSelectRows turns a change of the rows selected, with Multi, into
 	// an intent. sel holds runs of rows, each a first row and an end row
@@ -227,6 +230,14 @@ type DataGrid struct {
 	glideTo           [2]int
 	glideOn           bool
 	cue               ringCue
+	// curY is where the outline of the row the keyboard is on is, in
+	// rows, gliding after it, and curIn how far the outline has faded
+	// in. The outline shows, with Multi, while the keyboard is on a row
+	// that is not the whole selection. keyed is set from when Ctrl moves
+	// the keyboard until a press of the pointer, and shows the outline
+	// though the focus rings do not.
+	curY, curIn *anim.Float
+	keyed       bool
 	// runs are the rows selected with Multi, and anchor the row a
 	// selection with Shift runs from.
 	runs   [][2]int
@@ -346,6 +357,8 @@ func NewDataGrid(columns ...GridColumn) *DataGrid {
 		hoverCol:  -1,
 		shapes:    map[spanKey]*spanShape{},
 		away:      anim.NewFloat(0),
+		curY:      anim.NewFloat(0),
+		curIn:     anim.NewFloat(0),
 	}
 }
 
@@ -587,6 +600,13 @@ func (g *DataGrid) Step(dt time.Duration) bool {
 		}
 	}
 	if g.away != nil && g.away.Step(dt) {
+		moving = true
+	}
+	g.aimCursor(g.th)
+	if g.curY != nil && g.curY.Step(dt) {
+		moving = true
+	}
+	if g.curIn != nil && g.curIn.Step(dt) {
 		moving = true
 	}
 	if g.glideOn {
@@ -899,6 +919,7 @@ func (g *DataGrid) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim
 			first := int(math.Floor(g.top))
 			last := min(g.rows, int(math.Ceil(g.top+g.Visible()))+1)
 			g.paintGlide(p, th, bodyW)
+			defer g.paintCursor(p, th, bodyW)
 			if len(g.gone) > 0 {
 				g.paintLeaving(p, th, first, last, bodyW, size, pad)
 				return
@@ -946,7 +967,7 @@ func (g *DataGrid) paintLeaving(p *paint.Painter, th *theme.Live, first, last in
 		func() {
 			defer p.Layer(paint.LayerOpts{Bounds: band, Opacity: open * open, Clip: true})()
 			defer p.Push(paint.Translate(geom.Pt(0, -g.rowH*(1-open)/2)))()
-			g.paintContent(p, th, -2-k, l.row, l.selected, false, y, bodyW, size, pad)
+			g.paintContent(p, th, -2-k, l.row, l.selected, y, bodyW, size, pad)
 		}()
 	}
 }
@@ -979,15 +1000,14 @@ func (g *DataGrid) paintRow(p *paint.Painter, th *theme.Live, i int, y, bodyW, s
 		defer p.Layer(paint.LayerOpts{Bounds: band, Opacity: in})()
 		defer p.Push(paint.Translate(geom.Pt(0, -6*(1-in))))()
 	}
-	cursor := g.Multi && g.cue.on && i == g.selected && countRuns(g.runs) > 1
 	// A selection sliding is painted on its way, under the rows.
 	selected := g.IsSelected(i) && !g.gliding()
-	g.paintContent(p, th, i, row, selected, cursor, y, bodyW, size, pad)
+	g.paintContent(p, th, i, row, selected, y, bodyW, size, pad)
 }
 
 // paintContent paints row at y, under key in the shape cache: its tint,
-// its selection and cursor, and its cells.
-func (g *DataGrid) paintContent(p *paint.Painter, th *theme.Live, key int, row GridRow, selected, cursor bool,
+// its selection, and its cells.
+func (g *DataGrid) paintContent(p *paint.Painter, th *theme.Live, key int, row GridRow, selected bool,
 	y, bodyW, size, pad float32) {
 	band := geom.Rc(0, y, bodyW, g.rowH)
 	if row.Tint.Key() != "" {
@@ -999,9 +1019,6 @@ func (g *DataGrid) paintContent(p *paint.Painter, th *theme.Live, key int, row G
 			c.A = c.A * 2 / 3
 		}
 		p.RRect(band, 0, paint.Solid(c))
-	}
-	if cursor {
-		p.RRectStroke(band.Inset(geom.Uniform(0.5)), 0, paint.Fill{}, paint.Stroke{Width: 1, Color: GridRule.Get(th)})
 	}
 	if row.Rule {
 		p.RRect(geom.Rc(0, y, bodyW, 1), 0, paint.Solid(GridRule.Get(th)))
@@ -1440,6 +1457,7 @@ func (g *DataGrid) Handle(e input.Event, u *gunim.UI) bool {
 		u.Invalidate()
 		return true
 	case input.PointerDown:
+		g.keyed = false
 		return g.press(e, u)
 	case input.PointerMove:
 		return g.move(e, u)
@@ -1659,31 +1677,24 @@ func (g *DataGrid) key(e input.KeyPress, u *gunim.UI) bool {
 			g.setRuns([][2]int{{0, g.rows}}, u)
 			g.slideFrom(was, had)
 			return true
+		case g.Multi && e.Mods == input.ModControl:
+			return g.cursorKey(e, u)
 		}
 		return false
 	}
 	if e.Mods.Has(input.ModAlt) {
 		return false
 	}
+	if g.Multi && e.Key == input.KeySpace && e.Mods == 0 && g.selected >= 0 && !hasRun(g.runs, g.selected) {
+		// Space selects the row the keyboard was moved to with Ctrl.
+		g.keyed = true
+		g.typed.tookSpace()
+		g.toggleRow(g.selected, u)
+		return true
+	}
 	page := max(1, int(g.Visible())-1)
-	at := g.selected
-	gap := at < 0 && g.gap > 0 && g.gap-1 <= g.rows
-	switch {
-	case gap && (e.Key == input.KeyUp || e.Key == input.KeyPageUp):
-		// From the gap, as from the row that was there.
-		at = g.gap - 1
-	case gap:
-		// The row after the gap is where the one gone was: Down is
-		// the next row.
-		at = g.gap - 2
-	case at < 0:
-		at = int(math.Ceil(g.top)) - 1
-	}
-	if gap {
-		// Shift selects from the row the keys reach.
-		g.anchor = -1
-	}
-	if g.Multi && g.moveKey(e, at, page, u) {
+	at := g.keyRow(e.Key)
+	if g.Multi && g.moveKey(e, at, u) {
 		u.Invalidate()
 		return true
 	}
@@ -1734,12 +1745,36 @@ func (g *DataGrid) key(e input.KeyPress, u *gunim.UI) bool {
 // TakesEscape implements [gunim.EscapeTaker]: while Escape lets go of a selection.
 func (g *DataGrid) TakesEscape(*gunim.UI) bool { return g.selected >= 0 || g.Multi && len(g.runs) > 0 }
 
-// moveKey moves the keyboard to another row for a key that does so, with
-// Multi: with Shift the rows from the anchor to it are selected, and
-// without, it alone.
-func (g *DataGrid) moveKey(e input.KeyPress, at, page int, u *gunim.UI) bool {
+// keyRow returns the row a key that moves the keyboard moves from: the
+// row the keyboard is on, the gap where a row was taken away, or with
+// neither, the row above the view.
+func (g *DataGrid) keyRow(k input.Key) int {
+	at := g.selected
+	gap := at < 0 && g.gap > 0 && g.gap-1 <= g.rows
+	switch {
+	case gap && (k == input.KeyUp || k == input.KeyPageUp):
+		// From the gap, as from the row that was there.
+		at = g.gap - 1
+	case gap:
+		// The row after the gap is where the one gone was: Down is
+		// the next row.
+		at = g.gap - 2
+	case at < 0:
+		at = int(math.Ceil(g.top)) - 1
+	}
+	if gap {
+		// Shift selects from the row the keys reach.
+		g.anchor = -1
+	}
+	return at
+}
+
+// keyTo returns the row key k moves the keyboard to from row at, inside
+// the rows, and false for a key that does not move it.
+func (g *DataGrid) keyTo(k input.Key, at int) (int, bool) {
+	page := max(1, int(g.Visible())-1)
 	var to int
-	switch e.Key {
+	switch k {
 	case input.KeyUp:
 		to = at - 1
 	case input.KeyDown:
@@ -1753,12 +1788,69 @@ func (g *DataGrid) moveKey(e input.KeyPress, at, page int, u *gunim.UI) bool {
 	case input.KeyEnd:
 		to = g.rows - 1
 	default:
+		return 0, false
+	}
+	return min(max(to, 0), max(g.rows-1, 0)), true
+}
+
+// cursorKey works a key pressed with Ctrl, with Multi: an arrow, Home or
+// End moves the keyboard and leaves the rows selected as they are, and
+// Space adds the row it is on to the selection or takes it away.
+func (g *DataGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
+	if e.Key == input.KeySpace {
+		if g.selected < 0 {
+			return false
+		}
+		g.keyed = true
+		g.toggleRow(g.selected, u)
+		return true
+	}
+	if e.Key == input.KeyPageUp || e.Key == input.KeyPageDown || g.rows == 0 {
+		// Ctrl+Page Up and Down are left to the keys around the grid,
+		// which switch tabs with them.
+		return false
+	}
+	to, ok := g.keyTo(e.Key, g.keyRow(e.Key))
+	if !ok {
+		return false
+	}
+	g.keyed = true
+	if to != g.selected {
+		g.selectAndTell(to, u)
+		if g.OnSelectRows != nil {
+			g.send(g.OnSelectRows(slices.Clone(g.runs), g.selected, u), u)
+		}
+	}
+	u.Invalidate()
+	return true
+}
+
+// toggleRow adds row i to the selection or takes it away, as Ctrl with a
+// click does, and puts the keyboard on it.
+func (g *DataGrid) toggleRow(i int, u *gunim.UI) {
+	was, had := g.block()
+	defer g.slideFrom(was, had)
+	g.selectAndTell(i, u)
+	g.anchor = i
+	if hasRun(g.runs, i) {
+		g.setRuns(removeRun(g.runs, i), u)
+	} else {
+		g.setRuns(addRun(slices.Clone(g.runs), i, i+1), u)
+	}
+	u.Invalidate()
+}
+
+// moveKey moves the keyboard to another row for a key that does so, with
+// Multi: with Shift the rows from the anchor to it are selected, and
+// without, it alone.
+func (g *DataGrid) moveKey(e input.KeyPress, at int, u *gunim.UI) bool {
+	to, ok := g.keyTo(e.Key, at)
+	if !ok {
 		return false
 	}
 	if g.rows == 0 {
 		return true
 	}
-	to = min(max(to, 0), g.rows-1)
 	was, had := g.block()
 	defer g.slideFrom(was, had)
 	fromGap := g.selected < 0 && g.gap > 0
@@ -1825,6 +1917,55 @@ func (g *DataGrid) gliding() bool {
 	}
 	to, ok := g.block()
 	return ok && to == g.glideTo
+}
+
+// showsCursor reports whether the row the keyboard is on is outlined:
+// with Multi, while the focus rings show or since Ctrl moved the
+// keyboard, while that row is not the whole selection.
+func (g *DataGrid) showsCursor() bool {
+	return g.Multi && (g.cue.on || g.keyed) && g.selected >= 0 && (countRuns(g.runs) > 1 || !hasRun(g.runs, g.selected))
+}
+
+// aimCursor sends the outline of the row the keyboard is on to that row,
+// and has it fade in or out as it shows or not.
+func (g *DataGrid) aimCursor(th *theme.Live) {
+	if g.curY == nil || g.curIn == nil || th == nil {
+		return
+	}
+	m := Quick.Get(th)
+	if !g.showsCursor() {
+		g.curIn.Animate(0, m)
+		return
+	}
+	to := float32(g.selected)
+	if g.curIn.Value() < 0.01 || math.Abs(float64(g.curY.Value()-to)) > g.Visible() {
+		g.curY.Jump(to)
+	} else {
+		g.curY.Animate(to, m)
+	}
+	g.curIn.Animate(1, m)
+}
+
+// paintCursor outlines the row the keyboard is on, over the rows. The
+// outline glides from row to row and fades in and out; it jumps to a
+// row farther than the view, and appears where the keyboard is.
+func (g *DataGrid) paintCursor(p *paint.Painter, th *theme.Live, bodyW float32) {
+	if g.curY == nil || g.curIn == nil {
+		return
+	}
+	g.aimCursor(th)
+	in := min(max(g.curIn.Value(), 0), 1)
+	if in < 0.01 {
+		return
+	}
+	y := g.rowY(0) + g.curY.Value()*g.rowH
+	if len(g.gone) > 0 {
+		// Rows above it are leaving: measure from the row it is on.
+		at := int(math.Round(float64(g.curY.Value())))
+		y = g.rowY(at) + (g.curY.Value()-float32(at))*g.rowH
+	}
+	band := geom.Rc(0, y, bodyW, g.rowH)
+	p.RRectStroke(band.Inset(geom.Uniform(0.5)), 0, paint.Fill{}, paint.Stroke{Width: 1, Color: paint.Faded(GridRule.Get(th), in)})
 }
 
 // paintGlide paints the selection on its way to a row, under the rows.
@@ -2047,10 +2188,17 @@ func (g *DataGrid) selectedCount() int {
 	return n
 }
 
-// anchorsRuns reports whether runs are the rows from anchor to cursor,
-// both included, as Shift and a key that moves select them.
+// anchorsRuns reports whether runs keep anchor: they are the rows from
+// anchor to cursor, both included, as Shift and a key that moves select
+// them, or anchor is selected and cursor, which Ctrl moved, is not.
 func anchorsRuns(anchor, cursor int, runs [][2]int) bool {
-	if anchor < 0 || cursor < 0 || len(runs) != 1 {
+	if anchor < 0 || cursor < 0 {
+		return false
+	}
+	if hasRun(runs, anchor) && !hasRun(runs, cursor) {
+		return true
+	}
+	if len(runs) != 1 {
 		return false
 	}
 	return runs[0] == [2]int{min(anchor, cursor), max(anchor, cursor) + 1}
