@@ -239,6 +239,10 @@ type viewport struct {
 	// keysTop down and keysHeight tall, no height for no keyboard.
 	keys                bool
 	keysTop, keysHeight float64
+	// guess is how tall the keyboard was as the browser began to lay it over the
+	// page, while it has yet to say where it is: it says so only as the keyboard
+	// next moves.
+	guess float64
 	// edge is the canvas's bottom edge.
 	edge float64
 }
@@ -250,6 +254,10 @@ type viewport struct {
 func keyboardCover(v viewport) (line float64, cover float32) {
 	if v.keys {
 		if v.keysHeight <= 0 {
+			if v.guess > 0 {
+				line = v.inner - v.guess
+				return line, float32(max(0, v.edge-line))
+			}
 			return v.inner, 0
 		}
 		return v.keysTop, float32(max(0, v.edge-v.keysTop))
@@ -279,6 +287,9 @@ func (d *Driver) readViewport(keepField bool) {
 		d.viewportHeight = v.inner
 	}
 	v.held, v.keys = d.viewportHeight, d.keysOver
+	if d.typing != nil {
+		v.guess = d.keysGuess
+	}
 	d.mu.Unlock()
 	if v.keys {
 		r := d.virtualKeys.Get("boundingRect")
@@ -292,6 +303,9 @@ func (d *Driver) readViewport(keepField bool) {
 	}
 	safe := geom.Insets{Top: read("paddingTop"), Right: read("paddingRight"), Bottom: read("paddingBottom"), Left: read("paddingLeft")}
 	d.mu.Lock()
+	if !v.keys {
+		d.keysTall = max(0, v.held-bottom)
+	}
 	changed := safe != d.safe || cover != d.keyboard
 	d.safe, d.keyboard = safe, cover
 	ws := append([]*Window(nil), d.windows...)
@@ -326,13 +340,26 @@ func (d *Driver) overlayKeys(on bool) {
 	d.mu.Lock()
 	same := d.keysOver == on || !d.virtualKeys.Truthy()
 	if !same {
-		d.keysOver = on
+		// A keyboard up already stays as tall as it was, until the browser says
+		// where it is. Given back, the view shrinks for it again.
+		d.keysOver, d.keysGuess = on, 0
+		if on {
+			d.keysGuess = d.keysTall
+		}
 	}
 	d.mu.Unlock()
 	if same {
 		return
 	}
 	d.virtualKeys.Set("overlaysContent", on)
+	d.viewportChanged()
+}
+
+// keysMoved hears the browser say where its keyboard is.
+func (d *Driver) keysMoved() {
+	d.mu.Lock()
+	d.keysGuess = 0
+	d.mu.Unlock()
 	d.viewportChanged()
 }
 
@@ -348,7 +375,7 @@ func (d *Driver) listenViewport(doc js.Value) {
 	}
 	if vk := js.Global().Get("navigator").Get("virtualKeyboard"); vk.Truthy() {
 		d.virtualKeys = vk
-		d.on(vk, "geometrychange", true, func(js.Value) { d.viewportChanged() })
+		d.on(vk, "geometrychange", true, func(js.Value) { d.keysMoved() })
 	}
 	d.on(js.Global(), "orientationchange", true, func(js.Value) { d.mu.Lock(); d.viewportHeight = 0; d.mu.Unlock(); d.viewportChanged() })
 	d.on(js.Global(), "resize", true, func(js.Value) { d.viewportChanged() })

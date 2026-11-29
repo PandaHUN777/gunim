@@ -178,10 +178,14 @@ type Driver struct {
 	keyboard       float32
 	viewportHeight float64
 	// virtualKeys is the browser's navigator.virtualKeyboard, where it has one, and
-	// keysOver says it lays the keyboard over the page: see overlayKeys.
-	virtualKeys js.Value
-	keysOver    bool
-	lost        bool
+	// keysOver says it lays the keyboard over the page: see overlayKeys. keysTall
+	// is how tall the keyboard was as the view last shrank for it, and keysGuess
+	// that, while the browser has yet to say where the keyboard it lays over the
+	// page is.
+	virtualKeys         js.Value
+	keysOver            bool
+	keysTall, keysGuess float64
+	lost                bool
 	// lostTimer runs out when a lost context has been gone too long, and lostNote
 	// is what then tells the user.
 	lostTimer *time.Timer

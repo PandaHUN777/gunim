@@ -43,6 +43,10 @@ func TestKeyboardCover(t *testing.T) {
 		{"laid over", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, keysTop: 520, keysHeight: 280, edge: 800}, 520, 280},
 		// The browser's rectangle is believed over a visual viewport that says less.
 		{"laid over, the view wrong", viewport{inner: 800, held: 800, visual: true, visualHeight: 560, keys: true, keysTop: 520, keysHeight: 280, edge: 800}, 520, 280},
+		// Laid over with a keyboard up already, it is as tall as it was until the
+		// browser says where it is, and then where it says.
+		{"laid over, not yet said", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, guess: 300, edge: 800}, 500, 300},
+		{"laid over, said since", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, keysTop: 520, keysHeight: 280, guess: 300, edge: 800}, 520, 280},
 	} {
 		if line, cover := keyboardCover(c.v); line != c.line || cover != c.cover {
 			t.Errorf("%s: begins at %v covering %v, want %v and %v", c.name, line, cover, c.line, c.cover)
@@ -173,6 +177,28 @@ func TestBrowser(t *testing.T) {
 		d.overlayKeys(false)
 		if keys.Get("overlaysContent").Bool() || w.KeyboardCover() != 0 {
 			t.Fatalf("given back: %v, covering %f", !keys.Get("overlaysContent").Bool(), w.KeyboardCover())
+		}
+		// A keyboard up already, 50 up the canvas, as full screen comes: it stays
+		// as it was until the browser says where it is, which it may not at once.
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": 0, "height": 0}))
+		inner := js.Global().Get("innerHeight").Float()
+		d.mu.Lock()
+		d.keysTall, d.typing = inner-edge+50, w
+		d.mu.Unlock()
+		defer func() { d.mu.Lock(); d.typing = nil; d.mu.Unlock() }()
+		d.overlayKeys(true)
+		if got := w.KeyboardCover(); math.Abs(float64(got)-50) > .01 {
+			t.Fatalf("laid over with a keyboard up, it covers %f before the browser says", got)
+		}
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": edge - 20, "height": 300}))
+		d.keysMoved()
+		if got := w.KeyboardCover(); math.Abs(float64(got)-20) > .01 {
+			t.Fatalf("said to be 20 up the canvas, it covers %f", got)
+		}
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": 0, "height": 0}))
+		d.keysMoved()
+		if w.KeyboardCover() != 0 {
+			t.Fatalf("gone, it covers %f", w.KeyboardCover())
 		}
 	})
 	t.Run("refresh estimate", func(t *testing.T) {
