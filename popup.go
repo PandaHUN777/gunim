@@ -85,6 +85,7 @@ func (u *UI) OpenPopup(opener, content Node, o PopupOptions) *Popup {
 	s := &surface{root: root, opts: o, opened: time.Now()}
 	u.popups = append(u.popups, s)
 	u.Insert(root.node, content)
+	u.reach(from)
 	return &Popup{u: u, s: s}
 }
 
@@ -237,7 +238,7 @@ func (u *UI) closePopup(s *surface) {
 	for _, k := range s.root.kids {
 		u.Remove(k.node)
 	}
-	u.invalid = true
+	u.reach(s.root.opener)
 }
 
 // closePopupNow closes s and its window at once, with no exit.
@@ -248,7 +249,7 @@ func (u *UI) closePopupNow(s *surface) {
 	}
 	s.root.kids = nil
 	u.dropPopup(s)
-	u.invalid = true
+	u.reach(s.root.opener)
 }
 
 // closePopupsOf closes every popup opened from s or beneath it.

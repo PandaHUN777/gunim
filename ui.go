@@ -3197,12 +3197,14 @@ func (u *UI) InsertAt(parent Node, i int, child Node) {
 			panic("gunim: Insert of a node embedded in another node in the tree")
 		}
 		wasLeaving := cs.leaving()
+		from := cs.parent
 		if u.move(cs, ps, i) {
-			u.invalid = true
+			u.reach(from)
+			u.reach(cs)
 		}
 		if wasLeaving {
 			reenter(cs)
-			u.invalid = true
+			u.reach(cs)
 			u.rearrived(cs)
 		}
 		return
@@ -3215,7 +3217,7 @@ func (u *UI) InsertAt(parent Node, i int, child Node) {
 	u.noteCameraNode(cs)
 	u.noteEdgeSwipeNode(cs)
 	u.noteNativeNode(cs)
-	u.invalid = true
+	u.reach(cs)
 	if m, ok := child.(Modal); ok && m.Modal() {
 		u.Cue(CueOpen, nil)
 	}
@@ -3296,7 +3298,7 @@ func (u *UI) Remove(n Node) bool {
 		u.Cue(CueClose, nil)
 	}
 	s.presence = Exiting
-	u.invalid = true
+	u.reach(s)
 	u.closePopupsOf(s)
 	if u.focus != nil && u.focus.within(s) {
 		u.Focus(nil)
