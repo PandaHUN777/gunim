@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/marrasen/gunim/geom"
+	"github.com/marrasen/gunim/paint"
 )
 
 // reachStage mounts two apartRows, each with a steadyLeaf in it, and lets the window settle with nothing moving.
@@ -102,4 +103,34 @@ func TestOpeningAndClosingAPopupCarriesTheRowsElsewhere(t *testing.T) {
 // covers reports whether outer holds all of inner.
 func covers(outer, inner geom.Rect) bool {
 	return outer.Min.X <= inner.Min.X && outer.Min.Y <= inner.Min.Y && outer.Max.X >= inner.Max.X && outer.Max.Y >= inner.Max.Y
+}
+
+// countBar is a title bar that counts its paints.
+type countBar struct {
+	title   string
+	painted int
+}
+
+func (b *countBar) SetTitle(title string) { b.title = title }
+func (b *countBar) Layout(c Constraints, _ Frame, _ Children) geom.Size {
+	return geom.Sz(c.Max.W, 30)
+}
+func (b *countBar) Paint(*paint.Painter, Frame, geom.Size, Children) { b.painted++ }
+
+func TestANewTitleDrawsTheTitleBarAndCarriesTheRows(t *testing.T) {
+	w := newTestWindow()
+	u := w.ui
+	bar := &countBar{}
+	u.giveTitleBar(bar)
+	a, b := apartRow{&steadyRow{key: 1, ok: true, colour: rowBlue}}, apartRow{&steadyRow{key: 1, ok: true, colour: rowBlue}}
+	u.Insert(u.Root(), a)
+	u.Insert(u.Root(), b)
+	run(w, 5)
+	painted := bar.painted
+	if aDrawn, bDrawn := drawnIn(w, a, b, func() { u.SetTitle("Song •") }); aDrawn || bDrawn {
+		t.Errorf("a new title drew the rows: %v and %v, want both carried", aDrawn, bDrawn)
+	}
+	if bar.title != "Song •" || bar.painted == painted {
+		t.Errorf("the title bar holds %q and was painted %d times since, want the new title painted", bar.title, bar.painted-painted)
+	}
 }

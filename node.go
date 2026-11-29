@@ -156,7 +156,8 @@ type Steady interface {
 // [Publish] or a changed [Patch] reached; the node whose handler, or
 // whose [UI.After] timer, called [UI.Invalidate]; a node mounted, moved
 // or removed, with the parent it moved from; the node that opened a popup,
-// as the popup opens and closes. A SteadyApart node
+// as the popup opens and closes; the window's title bar, as its title
+// changes. A SteadyApart node
 // with none of them inside it is carried where its key holds, as in a
 // calm frame. So a click on one row leaves the other rows carried, and
 // so does a menu closing over them.

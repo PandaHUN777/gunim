@@ -3017,7 +3017,7 @@ func (u *UI) SetTitle(title string) {
 	}
 	if u.titleBar != nil {
 		u.titleBar.SetTitle(title)
-		u.invalid = true
+		u.reach(u.index[u.titleBar])
 	}
 }
 
