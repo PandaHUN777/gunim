@@ -1,6 +1,7 @@
 package gunim
 
 import (
+	"errors"
 	"fmt"
 	"image/color"
 	"reflect"
@@ -370,6 +371,119 @@ func TestClosingTheWindowLetsAWaitingPopupWindowGo(t *testing.T) {
 	case <-gone.stop:
 	default:
 		t.Fatal("closed, the gone popup's goroutine was not told to stop")
+	}
+}
+
+// failWindow is an offscreen popup window whose Present and Hide return err once it is set, as a window's do after
+// a Place or Show that failed.
+type failWindow struct {
+	*driver.OffscreenWindow
+	err    error
+	closed bool
+}
+
+func (w *failWindow) Present(ops []paint.Op, damage []geom.Rect) error {
+	if w.err != nil {
+		return w.err
+	}
+	return w.OffscreenWindow.Present(ops, damage)
+}
+
+func (w *failWindow) Hide() error {
+	if err := w.OffscreenWindow.Hide(); err != nil {
+		return err
+	}
+	return w.err
+}
+
+func (w *failWindow) Close() error {
+	w.closed = true
+	return w.OffscreenWindow.Close()
+}
+
+// failWindows has w open its popups in windows that can fail, and returns the list of them, which grows.
+func failWindows(w *Window) *[]*failWindow {
+	made := &[]*failWindow{}
+	open := w.open
+	w.open = func(o driver.Options) (driver.Window, error) {
+		dw, err := open(o)
+		if err != nil {
+			return nil, err
+		}
+		fw := &failWindow{OffscreenWindow: dw.(*driver.OffscreenWindow)}
+		*made = append(*made, fw)
+		return fw, nil
+	}
+	return made
+}
+
+// A popup opened in a spare window that then fails to place or show opens in a new window, and the spare is closed.
+func TestAPopupWhoseSpareWindowFailsOpensInANewWindow(t *testing.T) {
+	w, _, opener := newStage(t, paint.Identity)
+	made := failWindows(w)
+	anchor := geom.Rect{Max: geom.Pt(100, 50)}
+	pop := w.ui.OpenPopup(opener, newMenu(), PopupOptions{Anchor: anchor})
+	run(w, 1)
+	pop.Close()
+	for range 120 {
+		if len(w.ui.popups) == 0 {
+			break
+		}
+		shown(w, (*made)[0].OffscreenWindow)
+		run(w, 1)
+	}
+	if len(*made) != 1 || len(w.ui.spare) != 1 {
+		t.Fatalf("closed, there are %d windows made and %d spare, want 1 and 1", len(*made), len(w.ui.spare))
+	}
+	spare := (*made)[0]
+	next := w.ui.OpenPopup(opener, newMenu(), PopupOptions{Anchor: anchor})
+	run(w, 1)
+	if w.ui.popups[0].dw != spare {
+		t.Fatal("the next popup did not open in the spare window")
+	}
+	// The window's Place fails after the frame was handed over, and the frame is reported shown all the same
+	spare.err = errors.New("no such window")
+	shown(w, spare.OffscreenWindow)
+	run(w, 2)
+	if len(*made) != 2 || !spare.closed {
+		t.Fatalf("the spare failed, there are %d windows made and the spare is closed %v, want 2 and true", len(*made), spare.closed)
+	}
+	if !next.Open() || len(w.ui.popups) != 1 || w.ui.popups[0].dw != (*made)[1] {
+		t.Fatalf("the popup is open %v, of %d popups, want it open in the new window", next.Open(), len(w.ui.popups))
+	}
+	if got := (*made)[1].Anchor(); got != geom.Rc(10, 10, 100, 50) {
+		t.Fatalf("the new window is at anchor %v, want the popup's", got)
+	}
+	if len(w.ui.spare) != 0 || w.Err() != nil {
+		t.Fatalf("there are %d spare windows and the window's error is %v, want none", len(w.ui.spare), w.Err())
+	}
+}
+
+// A popup's window that failed with no frame presented after is closed as the popup goes, not kept as a spare, and
+// the window's error tells of it.
+func TestAPopupWindowThatFailedIsNotKeptAsASpare(t *testing.T) {
+	w, _, opener := newStage(t, paint.Identity)
+	made := failWindows(w)
+	pop := w.ui.OpenPopup(opener, newMenu(), PopupOptions{Anchor: geom.Rect{Max: geom.Pt(100, 50)}})
+	run(w, 1)
+	failed := errors.New("no such window")
+	(*made)[0].err = failed
+	pop.Close()
+	// The first frame is never reported shown, so no Present follows the failure
+	for range 120 {
+		if len(w.ui.popups) == 0 {
+			break
+		}
+		run(w, 1)
+	}
+	if len(w.ui.popups) != 0 || !(*made)[0].closed {
+		t.Fatalf("closed, there are %d popups and the window is closed %v, want 0 and true", len(w.ui.popups), (*made)[0].closed)
+	}
+	if len(w.ui.spare) != 0 || len(w.ui.retiring) != 0 {
+		t.Fatalf("the failed window is kept: %d spare, %d waiting for a frame", len(w.ui.spare), len(w.ui.retiring))
+	}
+	if !errors.Is(w.Err(), failed) {
+		t.Fatalf("the window's error is %v, want the popup window's", w.Err())
 	}
 }
 
