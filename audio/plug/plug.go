@@ -615,7 +615,7 @@ type ParamMenuHost interface {
 	ParamMenu(id uint32, pos geom.Point, u *gunim.UI) bool
 }
 
-// ErrorHost is a [Host] that shows the user an error from the plugin's
+// ErrorHost is a [Host] that can also show the user an error from the plugin's
 // view, as a failed [Plugin.SetState] after an edit. A view asks for it
 // through [ShowError].
 type ErrorHost interface {
