@@ -578,3 +578,69 @@ func TestAComposedWordInAShortField(t *testing.T) {
 	k.typed("x")
 	k.wants("caféx", 5)
 }
+
+// TestATerminalOnAnIPhone: an iPhone's keyboard keeps its own copy of the field's text,
+// so there what a terminal is typed comes from beforeinput and never reaches the
+// mirror. Elsewhere the browser puts it in the mirror, and the driver takes it out.
+func TestATerminalOnAnIPhone(t *testing.T) {
+	for _, ios := range []bool{false, true} {
+		t.Run(fmt.Sprint("ios ", ios), func(t *testing.T) {
+			web.AsIOS(t, ios)
+			k, heard := shellAt(t)
+			m := k.d.Mirror()
+			// typeIn is a letter of the soft keyboard's, and reports whether the browser
+			// was kept from putting it in the mirror.
+			typeIn := func(text string, cancelable bool) (kept bool) {
+				init := map[string]any{"inputType": "insertText", "data": text}
+				before := js.Global().Get("InputEvent").New("beforeinput", map[string]any{
+					"bubbles": true, "cancelable": cancelable, "inputType": "insertText", "data": text,
+				})
+				if !m.Call("dispatchEvent", before).Bool() {
+					if m.Get("value").String() != "" {
+						t.Errorf("%q: the mirror holds %q", text, m.Get("value").String())
+					}
+					return true
+				}
+				m.Call("setRangeText", text, m.Get("selectionStart"), m.Get("selectionEnd"), "end")
+				m.Call("dispatchEvent", eventOf("InputEvent", "input", init))
+				return false
+			}
+			// Fast letters, with nothing between them.
+			for _, r := range "hello" {
+				if kept := typeIn(string(r), true); kept != ios {
+					t.Errorf("%c: kept from the mirror %v", r, kept)
+				}
+			}
+			heard("fast letters", "text h", "text e", "text l", "text l", "text o")
+			// A key the keyboard names comes before its text, as the browser sends them.
+			if down("a", "KeyA") {
+				t.Error("the key a was cancelled, which types it")
+			}
+			typeIn("a", true)
+			heard("a named key", "key a", "text a")
+			// What cannot be cancelled goes through the mirror.
+			if typeIn("b", false) {
+				t.Error("a beforeinput that cannot be cancelled was")
+			}
+			heard("not cancelable", "text b")
+			// A composition goes through the mirror, and so does an insertText in it.
+			c := compose(m)
+			c.step("ka")
+			e := eventOf("InputEvent", "beforeinput", map[string]any{"inputType": "insertText", "data": "x", "isComposing": true})
+			if !m.Call("dispatchEvent", e).Bool() {
+				t.Error("text typed in a composition was kept from it")
+			}
+			heard("composing", "composing ka")
+			c.step("か")
+			c.end("か")
+			heard("composed", "composing か", "composing ", "text か")
+			// Deletes go as keys, as they did.
+			e = eventOf("InputEvent", "beforeinput", map[string]any{"inputType": "deleteContentBackward"})
+			m.Call("dispatchEvent", e)
+			if !e.Get("defaultPrevented").Bool() {
+				t.Error("deleteContentBackward is the browser's")
+			}
+			heard("a delete", "key Backspace")
+		})
+	}
+}

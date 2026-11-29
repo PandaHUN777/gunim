@@ -242,6 +242,26 @@ func (d *Driver) deleteKey(w *Window, kind string, e js.Value) {
 	w.in.Push(input.KeyPress{Key: key, Time: stamp(e)})
 }
 
+// typedBeforeTheField sends text an iPhone's or iPad's keyboard types to a window
+// that gives no text state, from beforeinput, and keeps the browser from putting it in
+// the mirror. That keyboard keeps a copy of the field's text of its own. The mirror
+// emptied from code after each letter, as typedAsItComes does, leaves it behind, and a
+// letter typed fast just then can be lost. So there the mirror is never written while
+// typing. What the browser cannot be kept from, and what an input method composes, go
+// to the mirror as elsewhere.
+func (d *Driver) typedBeforeTheField(w *Window, e js.Value) {
+	data, is := e.Get("data"), e.Get("isComposing")
+	if !e.Get("cancelable").Bool() || data.Type() != js.TypeString || data.String() == "" || (!is.IsUndefined() && is.Bool()) {
+		return
+	}
+	e.Call("preventDefault")
+	if d.told {
+		d.told = false
+		w.in.Push(input.Composing{})
+	}
+	w.in.Push(input.TextInput{Text: data.String(), Time: stamp(e)})
+}
+
 // queueBehind takes an edit of the browser's while the engine is held up, as waiting
 // on the clipboard, with input it has yet to read. The mirror is out of date then, so
 // an edit there would be of the wrong text. What says the same thing with no place in
@@ -312,6 +332,8 @@ func (d *Driver) listenText(doc js.Value) {
 				w.in.Push(input.KeyPress{Key: input.KeyEnter, Time: stamp(e)})
 			case !hasState && !d.composing && (kind == "deleteContentBackward" || kind == "deleteContentForward"):
 				d.deleteKey(w, kind, e)
+			case !hasState && !d.composing && onIOS && kind == "insertText":
+				d.typedBeforeTheField(w, e)
 			case hasState && !d.composing && e.Get("cancelable").Bool() && w.in.Waiting():
 				d.queueBehind(w, kind, e)
 			}
