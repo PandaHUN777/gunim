@@ -9,6 +9,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/gunimtest"
 	"github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/paint"
 	"github.com/marrasen/gunim/widget"
 )
 
@@ -69,6 +70,61 @@ func TestABadgeFadesOutWhenHidden(t *testing.T) {
 	frameN(w, 120)
 	if got := widget.BadgeShown(b); got > 0.001 {
 		t.Fatalf("hidden and settled, it is %v of the way in", got)
+	}
+}
+
+// A badge with a back fills it solidly under its tint on every frame it
+// shows, as it grows in and as it fades out, and one without has none.
+func TestABadgesBackIsUnderItsTintOnEveryFrame(t *testing.T) {
+	b := widget.NewBadge("asks for a password")
+	b.Back = widget.CardFill
+	plain := widget.NewBadge("2 problems")
+	hide := false
+	w, publish := mountKit(t, geom.Sz(400, 100), widget.Row(b, plain, widget.NewSpacer()), func(int) { b.SetHidden(hide, nil) })
+	b.SetHidden(true, nil)
+	frameN(w, 2)
+	back := widget.CardFill.Default()
+	// backs counts the solid backs painted, and reports whether each came
+	// before a tint of the same box.
+	backs := func() (n int, under bool) {
+		under = true
+		ops := w.Offscreen().Ops()
+		for i, op := range ops {
+			r, ok := op.(*paint.RRectOp)
+			if !ok || r.Fill.Solid != back {
+				continue
+			}
+			n++
+			tinted := false
+			for _, later := range ops[i+1:] {
+				if l, ok := later.(*paint.RRectOp); ok && l.Rect == r.Rect && l.Fill.Solid != back {
+					tinted = true
+					break
+				}
+			}
+			under = under && tinted
+		}
+		return n, under
+	}
+	if n, _ := backs(); n != 0 {
+		t.Fatalf("hidden, %d backs are painted", n)
+	}
+	for _, h := range []bool{false, true} {
+		hide = h
+		publish(1)
+		for i := range 40 {
+			frameN(w, 1)
+			shown := widget.BadgeShown(b)
+			n, under := backs()
+			switch {
+			case shown > 0.001 && n != 1:
+				t.Fatalf("hidden %v, frame %d: %v of the way in with %d backs, want 1", h, i, shown, n)
+			case shown <= 0.001 && n != 0:
+				t.Fatalf("hidden %v, frame %d: gone with %d backs", h, i, n)
+			case !under:
+				t.Fatalf("hidden %v, frame %d: the back is painted over the tint", h, i)
+			}
+		}
 	}
 }
 
