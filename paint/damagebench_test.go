@@ -56,3 +56,27 @@ func BenchmarkDamageOfAScroll(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkDamageOfPartsChangedInManyBoxes is 200 boxes over a wide window, each with a still frame round 48 small
+// parts that change colour every frame, and a glow that comes and goes on some: ports lighting up as a cable is drawn.
+func BenchmarkDamageOfPartsChangedInManyBoxes(b *testing.B) {
+	benchDamage(b, 12000, func(p *Painter, odd bool) {
+		fill := dark
+		if odd {
+			fill = light
+		}
+		for box := range 200 {
+			x, y := float32(box%20*128), float32(box/20*142)
+			for i := range 12 {
+				p.RRect(geom.Rc(x, y+float32(i*7), 116, 6), 2, dark)
+			}
+			for i := range 48 {
+				at := geom.Rc(x+float32(i%2*100), y+float32(i/2*3), 9, 9)
+				if odd && i%32 == 0 {
+					p.RRect(at.Inset(geom.Uniform(-6)), 6, light)
+				}
+				p.RRect(at, 4, fill)
+			}
+		}
+	})
+}

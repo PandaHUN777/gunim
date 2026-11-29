@@ -31,17 +31,40 @@ const damageSlack = 32 * 32
 // touch or nearly do, and keeps at most [MaxDamageRects] of them.
 type damage struct {
 	rs []geom.Rect
+	// run is the rectangle round the last ones added, each near those before it, not yet among rs, and running says
+	// there is one.
+	run     geom.Rect
+	running bool
 }
 
 // reset empties d, keeping its room.
-func (d *damage) reset() { d.rs = d.rs[:0] }
+func (d *damage) reset() { d.rs, d.running = d.rs[:0], false }
 
-// add adds r to d. A rectangle that touches one already there, or lies
-// so near that the two cost little more drawn as one, merges with it,
-// and the merged one is tried against the rest again.
+// add adds r to d. Rectangles added one after another that touch or lie near each other, as the parts of one view
+// do, gather into one before it is put among the rest.
 func (d *damage) add(r geom.Rect) {
 	if r.Empty() {
 		return
+	}
+	if d.running {
+		if near(d.run, r) {
+			d.run = d.run.Union(r)
+			return
+		}
+		d.put(d.run)
+	}
+	d.run, d.running = r, true
+}
+
+// put puts r among d's rectangles, unless one of them holds it already. A
+// rectangle that touches one already there, or lies so near that the two
+// cost little more drawn as one, merges with it, and the merged one is
+// tried against the rest again.
+func (d *damage) put(r geom.Rect) {
+	for _, q := range d.rs {
+		if q.Min.X <= r.Min.X && q.Min.Y <= r.Min.Y && q.Max.X >= r.Max.X && q.Max.Y >= r.Max.Y {
+			return
+		}
 	}
 	for i := 0; i < len(d.rs); {
 		q := d.rs[i]
@@ -68,6 +91,10 @@ func (d *damage) add(r geom.Rect) {
 // long as the few round them, so those merge to [fewDamageRects]. And where they
 // cover most of the rectangle round them all, it returns that one.
 func (d *damage) rects() []geom.Rect {
+	if d.running {
+		d.put(d.run)
+		d.running = false
+	}
 	for len(d.rs) > MaxDamageRects {
 		d.mergeCheapest()
 	}
@@ -120,14 +147,16 @@ func (d *damage) mergeCheapest() {
 	d.rs = d.rs[:len(d.rs)-1]
 }
 
-// near reports whether a and b are better drawn as one rectangle: they
-// overlap or touch, or the one round them both wastes no more than
-// [damageSlack].
+// near reports whether a and b, neither empty, are better drawn as one
+// rectangle: they overlap or touch, or the one round them both wastes no
+// more than [damageSlack].
 func near(a, b geom.Rect) bool {
 	if a.Min.X <= b.Max.X && b.Min.X <= a.Max.X && a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y {
 		return true
 	}
-	return area(a.Union(b))-area(a)-area(b) <= damageSlack
+	w := max(a.Max.X, b.Max.X) - min(a.Min.X, b.Min.X)
+	h := max(a.Max.Y, b.Max.Y) - min(a.Min.Y, b.Min.Y)
+	return w*h-(a.Max.X-a.Min.X)*(a.Max.Y-a.Min.Y)-(b.Max.X-b.Min.X)*(b.Max.Y-b.Min.Y) <= damageSlack
 }
 
 // area is r's area, 0 for an empty one.
