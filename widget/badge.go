@@ -34,6 +34,10 @@ type Badge struct {
 	// Ink colours its words and, faintly, its fill; unset, it is the
 	// theme's [Accent].
 	Ink theme.Token[color.NRGBA]
+	// Back, when set, fills the badge solidly under its tint, for one
+	// that stands over text or a picture, which shows through the tint
+	// otherwise. It fades in and out with the rest of the badge.
+	Back theme.Token[color.NRGBA]
 
 	// hidden says it is hidden, or on its way out; shown is how far it
 	// has grown in.
@@ -115,6 +119,9 @@ func (b *Badge) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 	ink := b.ink(th)
 	fill := ink
 	fill.A = uint8(float32(fill.A) * min(max(BadgeTint.Get(th), 0), 1))
+	if b.Back.Key() != "" {
+		p.RRect(geom.Rect{Max: box.Point()}, box.H/2, paint.Solid(b.Back.Get(th)))
+	}
 	p.RRect(geom.Rect{Max: box.Point()}, box.H/2, paint.Solid(fill))
 	pad := BadgePadding.Get(th)
 	run := b.shaped.shape(faceIn(Font, th), b.said, BadgeSize.Get(th))
