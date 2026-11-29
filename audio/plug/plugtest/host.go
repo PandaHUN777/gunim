@@ -16,6 +16,14 @@ type Host struct {
 	In, Out plug.Sound
 	// Trace, where set, reads a value the processor keeps for a frame, as [plug.Host.Traced] does.
 	Trace func(id uint32, f int64) (float32, bool)
+	// Errors holds what the views showed through [plug.ShowError], in order.
+	Errors []ShownError
+}
+
+// ShownError is one error a view showed on a [Host].
+type ShownError struct {
+	Title string
+	Err   error
 }
 
 // NewHost returns a host for a plugin of d, its parameters at their defaults and music playing through it.
@@ -60,6 +68,11 @@ func (h *Host) Traced(id uint32, f int64) (float32, bool) {
 		return 0, false
 	}
 	return h.Trace(id, f)
+}
+
+// ShowError implements [plug.ErrorHost].
+func (h *Host) ShowError(title string, err error, _ *gunim.UI) {
+	h.Errors = append(h.Errors, ShownError{Title: title, Err: err})
 }
 
 // WindowView returns the view of p a host shows in a window of its own: its [plug.Full] view, or its [plug.Panel]
