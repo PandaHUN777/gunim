@@ -24,6 +24,7 @@ import (
 	"context"
 	"fmt"
 	"image/color"
+	"log"
 	"math"
 	"slices"
 	"strings"
@@ -612,6 +613,29 @@ type ParamMenuHost interface {
 	// ParamMenu opens the host's menu for parameter id, at pos in the
 	// window's logical pixels, and reports whether it opened one.
 	ParamMenu(id uint32, pos geom.Point, u *gunim.UI) bool
+}
+
+// ErrorHost is a [Host] that shows the user an error from the plugin's
+// view, as a failed [Plugin.SetState] after an edit. A view asks for it
+// through [ShowError].
+type ErrorHost interface {
+	// ShowError tells the user that what they did failed: title says
+	// what, as "Couldn't select Warm pad", and err's text says why. The
+	// host logs err in full and shows both without blocking. It runs on
+	// the window's goroutine, and undoes nothing: the view stops the edit.
+	ShowError(title string, err error, u *gunim.UI)
+}
+
+// ShowError shows err under title on h where h is an [ErrorHost], and
+// logs it otherwise.
+func ShowError(h Host, title string, err error, u *gunim.UI) {
+	if eh, ok := h.(ErrorHost); ok {
+		eh.ShowError(title, err, u)
+		return
+	}
+	// A host without it shows the user nothing, as a test's, so a log is
+	// enough there.
+	log.Printf("plug: %s: %v", title, err)
 }
 
 // Modulation is how control moves a parameter as it plays.
