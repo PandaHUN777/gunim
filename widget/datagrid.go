@@ -233,8 +233,11 @@ type DataGrid struct {
 	// curY is where the outline of the row the keyboard is on is, in
 	// rows, gliding after it, and curIn how far the outline has faded
 	// in. The outline shows, with Multi, while the keyboard is on a row
-	// that is not the whole selection.
+	// that is not the whole selection. keyed is set from when Ctrl moves
+	// the keyboard until a press of the pointer, and shows the outline
+	// though the focus rings do not.
 	curY, curIn *anim.Float
+	keyed       bool
 	// runs are the rows selected with Multi, and anchor the row a
 	// selection with Shift runs from.
 	runs   [][2]int
@@ -1454,6 +1457,7 @@ func (g *DataGrid) Handle(e input.Event, u *gunim.UI) bool {
 		u.Invalidate()
 		return true
 	case input.PointerDown:
+		g.keyed = false
 		return g.press(e, u)
 	case input.PointerMove:
 		return g.move(e, u)
@@ -1683,6 +1687,7 @@ func (g *DataGrid) key(e input.KeyPress, u *gunim.UI) bool {
 	}
 	if g.Multi && e.Key == input.KeySpace && e.Mods == 0 && g.selected >= 0 && !hasRun(g.runs, g.selected) {
 		// Space selects the row the keyboard was moved to with Ctrl.
+		g.keyed = true
 		g.toggleRow(g.selected, u)
 		return true
 	}
@@ -1795,6 +1800,7 @@ func (g *DataGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 		if g.selected < 0 {
 			return false
 		}
+		g.keyed = true
 		g.toggleRow(g.selected, u)
 		return true
 	}
@@ -1805,6 +1811,7 @@ func (g *DataGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 	if g.rows == 0 {
 		return true
 	}
+	g.keyed = true
 	if to != g.selected {
 		g.selectAndTell(to, u)
 		if g.OnSelectRows != nil {
@@ -1910,10 +1917,10 @@ func (g *DataGrid) gliding() bool {
 }
 
 // showsCursor reports whether the row the keyboard is on is outlined:
-// with Multi, once the keyboard has been used, while that row is not
-// the whole selection.
+// with Multi, while the focus rings show or since Ctrl moved the
+// keyboard, while that row is not the whole selection.
 func (g *DataGrid) showsCursor() bool {
-	return g.Multi && g.cue.on && g.selected >= 0 && (countRuns(g.runs) > 1 || !hasRun(g.runs, g.selected))
+	return g.Multi && (g.cue.on || g.keyed) && g.selected >= 0 && (countRuns(g.runs) > 1 || !hasRun(g.runs, g.selected))
 }
 
 // aimCursor sends the outline of the row the keyboard is on to that row,

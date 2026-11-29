@@ -99,16 +99,19 @@ type TileGrid struct {
 
 	// cols, left and step are the columns, the left edge of the first and the room from one tile to the next, as
 	// last laid out.
-	cols       int
-	left, pad  float32
-	step       geom.Size
-	live       map[int]*tileCell
-	built      [2]int
-	runs       [][2]int
-	cursor     int
-	anchor     int
-	focused    bool
-	cue        ringCue
+	cols      int
+	left, pad float32
+	step      geom.Size
+	live      map[int]*tileCell
+	built     [2]int
+	runs      [][2]int
+	cursor    int
+	anchor    int
+	focused   bool
+	cue       ringCue
+	// keyed is set from when Ctrl moves the keyboard until a press of the pointer, and outlines the tile the
+	// keyboard is on though the focus rings do not show.
+	keyed      bool
 	hover      int
 	banding    bool
 	bandFrom   geom.Point
@@ -430,6 +433,7 @@ func (g *TileGrid) Handle(e input.Event, u *gunim.UI) bool {
 		}
 		return g.handle(e, u)
 	case input.PointerDown:
+		g.keyed = false
 		return g.press(e, u)
 	case input.PointerMove:
 		if g.banding {
@@ -579,6 +583,7 @@ func (g *TileGrid) key(e input.KeyPress, u *gunim.UI) bool {
 	}
 	if e.Key == input.KeySpace && e.Mods == 0 && g.cursor >= 0 && !hasRun(g.runs, g.cursor) {
 		// Space selects the tile the keyboard was moved to with Ctrl.
+		g.keyed = true
 		g.toggle(g.cursor, u)
 		return true
 	}
@@ -684,6 +689,7 @@ func (g *TileGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 		if g.cursor < 0 {
 			return false
 		}
+		g.keyed = true
 		g.toggle(g.cursor, u)
 		return true
 	}
@@ -695,6 +701,7 @@ func (g *TileGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 	if g.n == 0 {
 		return true
 	}
+	g.keyed = true
 	g.setCursor(to, u)
 	// The selection is the same: this tells OnSelect the keyboard moved.
 	g.setRuns(g.runs, u)
@@ -903,7 +910,7 @@ func (g *TileGrid) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 		tc.selected = hasRun(g.runs, i)
 		tc.sel.Animate(map[bool]float32{false: 0, true: 1}[tc.selected], Quick.Get(th))
 		tc.hot.Animate(map[bool]float32{false: 0, true: 1}[i == g.hover && !g.banding], Quick.Get(th))
-		tc.cursor = g.cue.on && i == g.cursor
+		tc.cursor = (g.cue.on || g.keyed) && i == g.cursor
 		tc.cur.Animate(map[bool]float32{false: 0, true: 1}[tc.cursor], Quick.Get(th))
 		r := tc.rect()
 		kid.Layout(gunim.Tight(geom.Sz(max(r.Size().W, 0), max(r.Size().H, 0))))

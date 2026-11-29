@@ -468,7 +468,6 @@ func TestCtrlArrowsMoveTheKeyboardAndSpaceSelects(t *testing.T) {
 func TestTheKeyboardsOutlineGlidesWithCtrlArrows(t *testing.T) {
 	g, w, run, clickRow := multiGrid(t)
 	clickRow(2, 0)
-	w.Input(input.FocusRing{On: true})
 	run(1)
 	if g.curIn.Value() > 0.01 {
 		t.Fatal("the keyboard's row is the whole selection, and it is outlined as well")
