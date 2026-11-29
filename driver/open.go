@@ -208,6 +208,10 @@ type FrameBeginner interface {
 // A Placer is a popup [Window] that can move and resize: to fit new
 // content, or to follow its anchor. anchor is in the parent's logical
 // space, as in [Options], and size is in logical pixels.
+//
+// Place may return before the window has moved. The frame handed to
+// [Window.Present] next is then drawn once it has, and Present returns
+// what went wrong in the move.
 type Placer interface {
 	Place(anchor geom.Rect, size geom.Size) error
 }
@@ -229,6 +233,10 @@ type PointerRegioner interface {
 // make a window and its surface each time: on Windows that is the
 // larger part of opening one. Hide takes the window off the screen,
 // keeping it; Show puts it back where Place last put it.
+//
+// Show may return before the window shows, as [Placer.Place] may. Hide
+// then returns the error of a Place or Show that failed with no frame
+// presented since. A window whose Hide returns an error is not kept.
 type Recycler interface {
 	Hide() error
 	Show() error

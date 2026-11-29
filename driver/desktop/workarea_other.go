@@ -9,6 +9,9 @@ import (
 	"github.com/marrasen/gunim/internal/glfw"
 )
 
+// workAreaAnyThread says workArea reads GLFW's monitors, which only the main thread may.
+const workAreaAnyThread = false
+
 // workArea returns the part of the monitor holding p that windows may
 // use, which leaves out the taskbar and the like, in screen
 // coordinates. A point on no monitor takes the nearest one. It runs on

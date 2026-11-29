@@ -63,6 +63,9 @@ type Window struct {
 	in        *inbox.Inbox
 	presented chan driver.Frame
 	frames    chan frame
+	// placed is closed once the main thread has run the last Place or Show, and nil with none asked for since the
+	// last frame. The engine's goroutine alone touches it.
+	placed chan struct{}
 	// heldAt is the held clock's time the engine stamps the frames it presents with, or zero; see HoldClock. The
 	// engine's goroutine alone touches it.
 	heldAt time.Time
@@ -97,6 +100,9 @@ type Window struct {
 	// origin is the client area's top left corner in screen
 	// coordinates.
 	origin geom.Point
+	// asked is where a Place still on its way to the main thread puts origin, and asking counts those Places.
+	asked  geom.Point
+	asking int
 	// full says the window fills its monitor, and windowed is where it
 	// was and how big, in screen coordinates, to go back to.
 	full     bool
@@ -147,8 +153,8 @@ type Window struct {
 	// render thread swapped, and drew is nudged after each swap.
 	drawnW, drawnH int
 	drew           chan struct{}
-	// placing says Place is sizing the window, which then waits for no frame at the new size. It is used on the main
-	// thread.
+	// placing says Place is sizing or moving the window, which then waits for no frame at the new size. It is used
+	// on the main thread.
 	placing bool
 	// least is the window's least size in logical pixels; see SetMinSize. It is used on the main thread.
 	least geom.Size
@@ -298,7 +304,8 @@ func (w *Window) Present(ops []paint.Op, damage []geom.Rect) error {
 	select {
 	case <-w.quit:
 		return errClosed
-	case w.frames <- frame{ops, damage, w.heldAt}:
+	case w.frames <- frame{ops, damage, w.heldAt, w.placed}:
+		w.placed = nil
 		return nil
 	default:
 		return errors.New("desktop: Present called with a frame already in flight")
@@ -766,21 +773,14 @@ func (w *Window) attach(anchor geom.Rect) error {
 		return err
 	}
 	f := p.coordsPerLogical()
-	a := geom.Rect{
-		Min: geom.Pt(float32(px)+anchor.Min.X*f, float32(py)+anchor.Min.Y*f),
-		Max: geom.Pt(float32(px)+anchor.Max.X*f, float32(py)+anchor.Max.Y*f),
-	}
+	a := onScreen(anchor, geom.Pt(float32(px), float32(py)), f)
 	ww, wh, err := w.gw.GetSize()
 	if err != nil {
 		return err
 	}
-	area := popupArea(a, workArea)
-	x, y := popupAt(a, float32(ww), float32(wh), area, w.above)
-	if w.over {
-		x, y = a.Min.X, a.Min.Y
-	}
+	x, y, area := w.popupCorner(a, ww, wh)
 	if popupDebug {
-		fmt.Fprintf(os.Stderr, "gunim popup: parent at %d,%d, %.2f per logical pixel; anchor %v on screen; popup %dx%d in work area %v, put at %.0f,%.0f\n",
+		fmt.Fprintf(os.Stderr, "gunim popup: parent at %d,%d, %.2f per logical pixel; anchor %v on screen; popup %dx%d in work area %v, put at %d,%d\n",
 			px, py, f, a, ww, wh, area, x, y)
 		if ms, err := glfw.GetMonitors(); err == nil {
 			for _, m := range ms {
@@ -790,7 +790,27 @@ func (w *Window) attach(anchor geom.Rect) error {
 			}
 		}
 	}
-	return w.gw.SetPos(int(x), int(y))
+	return w.gw.SetPos(x, y)
+}
+
+// popupCorner is where the popup's top left corner goes for anchor a, at ww by wh, all in screen coordinates, and
+// the work area it is kept inside.
+func (w *Window) popupCorner(a geom.Rect, ww, wh int) (x, y int, area geom.Rect) {
+	area = popupArea(a, workArea)
+	fx, fy := popupAt(a, float32(ww), float32(wh), area, w.above)
+	if w.over {
+		fx, fy = a.Min.X, a.Min.Y
+	}
+	return int(fx), int(fy), area
+}
+
+// onScreen is anchor in screen coordinates. anchor is in the logical space of a window whose client area starts at
+// origin on the screen, with f screen coordinates per logical pixel.
+func onScreen(anchor geom.Rect, origin geom.Point, f float32) geom.Rect {
+	return geom.Rect{
+		Min: geom.Pt(origin.X+anchor.Min.X*f, origin.Y+anchor.Min.Y*f),
+		Max: geom.Pt(origin.X+anchor.Max.X*f, origin.Y+anchor.Max.Y*f),
+	}
 }
 
 // popupDebug is set by GUNIM_DEBUG_POPUP=1, which logs where each
@@ -799,32 +819,46 @@ func (w *Window) attach(anchor geom.Rect) error {
 var popupDebug = os.Getenv("GUNIM_DEBUG_POPUP") == "1"
 
 // PopupRoom implements [driver.PopupRoomer]. Where the window or its monitor cannot say, there is no end to the room.
+// It waits for the main thread only where the work area must be read there. Where it does not wait, it takes a
+// Place still on its way to the main thread as done.
 func (w *Window) PopupRoom(anchor geom.Rect) driver.Room {
+	if workAreaAnyThread {
+		origin, f, ok := w.placeAsked()
+		if !ok {
+			return driver.NoRoomLimit
+		}
+		return roomRound(anchor, origin, f)
+	}
 	room := driver.NoRoomLimit
+	// A driver that has stopped has no window left to say
 	_ = w.d.call(func() error {
 		if w.closed {
 			return nil
 		}
-		px, py, err := w.gw.GetPos()
-		if err != nil {
-			return err
-		}
-		f := w.coordsPerLogical()
-		a := geom.Rect{
-			Min: geom.Pt(float32(px)+anchor.Min.X*f, float32(py)+anchor.Min.Y*f),
-			Max: geom.Pt(float32(px)+anchor.Max.X*f, float32(py)+anchor.Max.Y*f),
-		}
-		area := popupArea(a, workArea)
-		if area.Empty() || f <= 0 {
+		if err := w.notePlace(); err != nil {
+			w.fail(err)
 			return nil
 		}
-		room = driver.Room{
-			Below: (area.Max.Y - a.Max.Y) / f, Above: (a.Min.Y - area.Min.Y) / f,
-			Left: (a.Min.X - area.Min.X) / f, Right: (area.Max.X - a.Min.X) / f,
+		if origin, f, ok := w.placeAsked(); ok {
+			room = roomRound(anchor, origin, f)
 		}
 		return nil
 	})
 	return room
+}
+
+// roomRound is the room the work area leaves round anchor, in logical pixels. anchor is in the space of a window
+// whose client area starts at origin on the screen, with f screen coordinates per logical pixel.
+func roomRound(anchor geom.Rect, origin geom.Point, f float32) driver.Room {
+	a := onScreen(anchor, origin, f)
+	area := popupArea(a, workArea)
+	if area.Empty() || f <= 0 {
+		return driver.NoRoomLimit
+	}
+	return driver.Room{
+		Below: (area.Max.Y - a.Max.Y) / f, Above: (a.Min.Y - area.Min.Y) / f,
+		Left: (a.Min.X - area.Min.X) / f, Right: (area.Max.X - a.Min.X) / f,
+	}
 }
 
 // popupArea is the work area a popup for anchor a is kept inside: the
@@ -924,21 +958,101 @@ func (w *Window) hasFocus() bool { return w.focused.Load() }
 // Transparent implements [driver.Transparent].
 func (w *Window) Transparent() bool { return w.transparent }
 
-// Place implements [driver.Placer].
+// later runs f on the main thread without waiting for it. The frame presented next is drawn once f has run. The
+// Present or Hide that follows f returns its error.
+func (w *Window) later(f func() error) error {
+	done := make(chan struct{})
+	posted := w.d.post(func() {
+		defer close(done)
+		if err := f(); err != nil {
+			w.fail(err)
+		}
+	})
+	if !posted {
+		return errStopped
+	}
+	w.placed = done
+	return nil
+}
+
+// placeAsked is the client area's top left corner in screen coordinates, taking a Place still on its way to the main
+// thread as done, and the screen coordinates per logical pixel. ok is false for a window that cannot say.
+func (w *Window) placeAsked() (origin geom.Point, f float32, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.gone || w.perCoord <= 0 {
+		return geom.Point{}, 0, false
+	}
+	origin = w.origin
+	if w.asking > 0 {
+		origin = w.asked
+	}
+	return origin, w.scale / w.perCoord, true
+}
+
+// askPlace records where a Place for anchor and size puts the window, until placeDone, and reports whether it did:
+// only where the work area is read off the main thread.
+func (w *Window) askPlace(anchor geom.Rect, size geom.Size) bool {
+	if !workAreaAnyThread || w.parent == nil {
+		return false
+	}
+	origin, pf, ok := w.parent.placeAsked()
+	if !ok {
+		return false
+	}
+	ww, wh := w.coords(size)
+	x, y, _ := w.popupCorner(onScreen(anchor, origin, pf), ww, wh)
+	w.mu.Lock()
+	w.asked, w.asking = geom.Pt(float32(x), float32(y)), w.asking+1
+	w.mu.Unlock()
+	return true
+}
+
+// placeDone ends what askPlace recorded, once its Place has run.
+func (w *Window) placeDone() {
+	w.mu.Lock()
+	w.asking--
+	w.mu.Unlock()
+}
+
+// coords is size, in logical pixels, in whole screen coordinates.
+func (w *Window) coords(size geom.Size) (ww, wh int) {
+	f := w.coordsPerLogical()
+	return max(1, int(size.W*f+0.5)), max(1, int(size.H*f+0.5))
+}
+
+// notePlace reads where the window is on the screen. It runs on the main thread.
+func (w *Window) notePlace() error {
+	x, y, err := w.gw.GetPos()
+	if err != nil {
+		return fmt.Errorf("desktop: read the window's place: %w", err)
+	}
+	w.mu.Lock()
+	w.origin = geom.Pt(float32(x), float32(y))
+	w.mu.Unlock()
+	return nil
+}
+
+// Place implements [driver.Placer]. It returns before the window has moved; see later.
 func (w *Window) Place(anchor geom.Rect, size geom.Size) error {
-	return w.d.call(func() error {
+	asked := w.askPlace(anchor, size)
+	err := w.later(func() error {
+		if asked {
+			defer w.placeDone()
+		}
 		if w.closed || w.parent == nil {
 			return nil
 		}
-		f := w.coordsPerLogical()
-		ww, wh := max(1, int(size.W*f+0.5)), max(1, int(size.H*f+0.5))
-		cw, ch, gerr := w.gw.GetSize()
-		if gerr == nil && (cw != ww || ch != wh) {
-			// The engine waits on this call, and draws the frame at the new size after it
-			w.placing = true
-			err := w.gw.SetSize(ww, wh)
-			w.placing = false
-			if err != nil {
+		// The render thread draws the next frame once this has run, so the window waits for none here
+		w.placing = true
+		defer func() { w.placing = false }()
+		ww, wh := w.coords(size)
+		cw, ch, err := w.gw.GetSize()
+		if err != nil {
+			return err
+		}
+		if cw != ww || ch != wh {
+			if err := w.gw.SetSize(ww, wh); err != nil {
 				return err
 			}
 		}
@@ -948,10 +1062,18 @@ func (w *Window) Place(anchor geom.Rect, size geom.Size) error {
 			fbW, fbH, scale := w.fbW, w.fbH, w.scale
 			w.mu.Unlock()
 			fmt.Fprintf(os.Stderr, "gunim popup: a spare placed for %vx%v logical at %.2f per logical: was %dx%d, asked %dx%d, now %dx%d, framebuffer %dx%d at scale %.2f\n",
-				size.W, size.H, f, cw, ch, ww, wh, nw, nh, fbW, fbH, scale)
+				size.W, size.H, w.coordsPerLogical(), cw, ch, ww, wh, nw, nh, fbW, fbH, scale)
 		}
-		return w.attach(anchor)
+		if err := w.attach(anchor); err != nil {
+			return err
+		}
+		// A hidden window may tell of no move, and PopupRoom goes by the place read here
+		return w.notePlace()
 	})
+	if err != nil && asked {
+		w.placeDone()
+	}
+	return err
 }
 
 // measure reads the window's framebuffer, scale and monitor. It runs
@@ -979,18 +1101,17 @@ func (w *Window) measure() {
 		perCoord = float32(fbW) / float32(ww)
 	}
 	rate := w.monitorRate()
-	x, y, err := w.gw.GetPos()
-	if err != nil {
-		x, y = 0, 0
-	}
 
 	w.mu.Lock()
 	w.fbW, w.fbH, w.content, w.scale, w.perCoord = fbW, fbH, scale, scale*w.zoom, perCoord
-	w.origin = geom.Pt(float32(x), float32(y))
 	if rate > 0 {
 		w.rate = rate
 	}
 	w.mu.Unlock()
+	if err := w.notePlace(); err != nil {
+		// The place is left as last read, and the next Present returns the error
+		w.fail(err)
+	}
 	// The region is in logical pixels, and the window's own may have changed size
 	w.applyRegion()
 }
@@ -1273,6 +1394,9 @@ type frame struct {
 	damage []geom.Rect
 	// held is the held clock's time the engine stamped the frame with, or zero on the wall clock; see HoldClock.
 	held time.Time
+	// placed is closed once the window is where the frame was laid out for, and nil for a frame that waits for
+	// nothing; see Window.later.
+	placed <-chan struct{}
 }
 
 // render is the window's render thread. It owns the GL context: it
@@ -1363,6 +1487,14 @@ func (w *Window) render() {
 			}
 		}
 		sharpen = nil
+		if f.placed != nil {
+			// The main thread is still sizing, moving or showing the window for this frame
+			select {
+			case <-f.placed:
+			case <-w.quit:
+				return
+			}
+		}
 		taken := time.Now()
 		if !redraw && held {
 			// The frame held for again gives way to this one.
@@ -1790,19 +1922,24 @@ func (w *Window) SetCloaked(on bool) {
 	})
 }
 
-// Hide implements [driver.Recycler].
+// Hide implements [driver.Recycler]. It returns the error recorded for the window, as Present does.
 func (w *Window) Hide() error {
 	return w.d.call(func() error {
 		if w.closed {
 			return nil
 		}
-		return w.gw.Hide()
+		if err := w.gw.Hide(); err != nil {
+			return err
+		}
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return w.err
 	})
 }
 
-// Show implements [driver.Recycler].
+// Show implements [driver.Recycler]. It returns before the window shows; see later.
 func (w *Window) Show() error {
-	return w.d.call(func() error {
+	return w.later(func() error {
 		if w.closed {
 			return errStopped
 		}

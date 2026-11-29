@@ -1,7 +1,9 @@
 package gunim
 
 import (
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"time"
@@ -168,6 +170,11 @@ type surface struct {
 	// and so never shown.
 	stale   bool
 	closing bool
+	// broken says the window failed, so it is closed and not kept as a spare.
+	broken bool
+	// reused says dw was a spare window that has yet to be seen placed and shown: should it fail, the popup opens in
+	// a new window. noSpare says one failed, so the popup takes no other spare.
+	reused, noSpare bool
 	// edgeSwipes is the bands last handed dw to keep from the system's
 	// edge gestures.
 	edgeSwipes []geom.Rect
@@ -205,6 +212,8 @@ type popupEvent struct {
 	s     *surface
 	ev    any
 	shown bool
+	// from is the window the event came from, or nil for one made by hand.
+	from driver.Window
 }
 
 // popupRoot is the node at the top of a popup's tree. It is as big as
@@ -348,8 +357,12 @@ func (u *UI) framePopup(s *surface, f Frame) {
 		return
 	case s.dw == nil:
 		start := time.Now()
-		dw, err := u.reuse(parent, s.opts, anchor, size), error(nil)
-		s.window = "a spare window"
+		var dw driver.Window
+		var err error
+		if !s.noSpare {
+			dw = u.reuse(parent, s.opts, anchor, size)
+		}
+		s.window, s.reused = "a spare window", dw != nil
 		if dw == nil {
 			dw, err = u.w.open(driver.Options{Kind: driver.KindPopup, Parent: parent, Anchor: anchor, Size: size, Passthrough: s.opts.Passthrough, Over: s.opts.Over, Above: s.opts.Above, Owned: s.opts.Owned})
 			s.window = "a new window"
@@ -360,26 +373,24 @@ func (u *UI) framePopup(s *surface, f Frame) {
 			u.closePopup(s)
 			return
 		}
-		if s.zoom = u.zoom; setZoom(dw, u.zoom) {
-			if pl, ok := dw.(driver.Placer); ok {
-				_ = pl.Place(anchor, size)
-			}
-		}
 		s.dw, s.parent, s.size, s.anchor = dw, parent, size, anchor
 		s.stop = make(chan struct{})
-		go u.w.forward(s)
+		go u.w.forward(s, s.dw, s.stop)
+		if s.zoom = u.zoom; setZoom(dw, u.zoom) && !u.placePopup(s, anchor, size) {
+			return
+		}
 		if tr := transparent(dw); tr != f.Transparent {
 			// The guess was wrong: lay out again before the first frame.
 			u.w.blends, f.Transparent = tr, tr
 			size, anchor = u.layoutPopup(s, f), u.popupAnchor(s)
-			if pl, ok := dw.(driver.Placer); ok {
-				_ = pl.Place(anchor, size)
+			if !u.placePopup(s, anchor, size) {
+				return
 			}
 			s.size, s.anchor = size, anchor
 		}
 	case size != s.size || anchor != s.anchor:
-		if pl, ok := s.dw.(driver.Placer); ok {
-			_ = pl.Place(anchor, size)
+		if !u.placePopup(s, anchor, size) {
+			return
 		}
 		s.size, s.anchor = size, anchor
 	}
@@ -399,11 +410,46 @@ func (u *UI) framePopup(s *surface, f Frame) {
 	}
 	u.stampClock(s.dw)
 	if err := s.dw.Present(pp.Ops(), everything); err != nil {
-		u.w.err = fmt.Errorf("gunim: present popup: %w", err)
-		u.closePopup(s)
+		u.popupFailed(s, fmt.Errorf("gunim: present popup: %w", err))
 		return
 	}
 	s.inFlight, s.stale = true, false
+	if s.shown {
+		// The window took a frame after showing its first, so it was placed and shown
+		s.reused = false
+	}
+}
+
+// placePopup asks s's window to go to anchor, at size, and reports whether it took the request.
+func (u *UI) placePopup(s *surface, anchor geom.Rect, size geom.Size) bool {
+	pl, ok := s.dw.(driver.Placer)
+	if !ok {
+		return true
+	}
+	if err := pl.Place(anchor, size); err != nil {
+		u.popupFailed(s, fmt.Errorf("gunim: place popup: %w", err))
+		return false
+	}
+	return true
+}
+
+// popupFailed handles err from s's window. A spare window not yet seen placed and shown is closed, and the popup
+// opens in a new window with the next frame. Any other popup is closed, with err as the window's error.
+func (u *UI) popupFailed(s *surface, err error) {
+	if !s.reused {
+		u.w.err = err
+		s.broken = true
+		u.closePopup(s)
+		return
+	}
+	log.Printf("gunim: a spare popup window failed, so the popup opens in a new window: %v", err)
+	close(s.stop)
+	u.closePopupWindow(s.dw)
+	s.dw, s.parent, s.stop = nil, nil, nil
+	s.reused, s.noSpare = false, true
+	s.inFlight, s.stale, s.shown, s.unshown, s.covered = false, false, false, false, false
+	s.region, s.regionSet, s.edgeSwipes = nil, false, nil
+	u.invalid = true
 }
 
 // popupFrame is f as popup s's content sees it.
@@ -685,28 +731,67 @@ func (u *UI) dropPopup(s *surface) {
 	if s.dw == nil {
 		return
 	}
-	close(s.stop)
-	// Kept, hidden, for the next popup, unless a frame is still on its
-	// way to it, whose report would reach that popup instead. Each kind
-	// of window keeps its own few. It keeps the parent it was opened
-	// from: by now the opener's own popup may have gone.
-	sp := spareWindow{dw: s.dw, parent: s.parent, passthrough: s.opts.Passthrough, over: s.opts.Over,
-		above: s.opts.Above, owned: s.opts.Owned}
+	// Kept, hidden, for the next popup. Each kind of window keeps its
+	// own few. It keeps the parent it was opened from: by now the
+	// opener's own popup may have gone.
 	alike := 0
 	for _, o := range u.spare {
-		if o.fits(sp.parent, s.opts) {
+		if o.fits(s.parent, s.opts) {
 			alike++
 		}
 	}
-	if r, ok := s.dw.(driver.Recycler); ok && !s.inFlight && alike < mostSpare && hideSpare(s.dw, r) {
-		u.spare = append(u.spare, sp)
-		return
+	for _, o := range u.retiring {
+		if o.spare().fits(s.parent, s.opts) {
+			alike++
+		}
 	}
-	_ = s.dw.Close()
-	// A spare kept for a popup of this one's has lost its parent.
+	if r, ok := s.dw.(driver.Recycler); ok && !s.broken && alike < mostSpare {
+		err := hideSpare(s.dw, r)
+		if err == nil && s.inFlight {
+			// A frame is still on its way to the window, and its report would reach the next popup: the window is
+			// kept once the report has come
+			u.retiring = append(u.retiring, s)
+			return
+		}
+		if err == nil {
+			close(s.stop)
+			u.spare = append(u.spare, s.spare())
+			return
+		}
+		// A window that failed, or would not hide, is closed
+		u.w.err = fmt.Errorf("gunim: hide popup: %w", err)
+	}
+	close(s.stop)
+	u.closePopupWindow(s.dw)
+}
+
+// spare is s's window as a spare for the next popup like s.
+func (s *surface) spare() spareWindow {
+	return spareWindow{dw: s.dw, parent: s.parent, passthrough: s.opts.Passthrough, over: s.opts.Over,
+		above: s.opts.Above, owned: s.opts.Owned}
+}
+
+// retired keeps s's window as a spare, now that the last frame handed to it has been shown.
+func (u *UI) retired(s *surface) {
+	u.retiring = slices.DeleteFunc(u.retiring, func(p *surface) bool { return p == s })
+	close(s.stop)
+	u.spare = append(u.spare, s.spare())
+}
+
+// closePopupWindow closes a popup's window dw, and the windows kept for popups opened from it.
+func (u *UI) closePopupWindow(dw driver.Window) {
+	_ = dw.Close()
 	u.spare = slices.DeleteFunc(u.spare, func(sp spareWindow) bool {
-		if sp.parent == s.dw {
+		if sp.parent == dw {
 			_ = sp.dw.Close()
+			return true
+		}
+		return false
+	})
+	u.retiring = slices.DeleteFunc(u.retiring, func(s *surface) bool {
+		if s.parent == dw {
+			close(s.stop)
+			_ = s.dw.Close()
 			return true
 		}
 		return false
@@ -744,9 +829,9 @@ func (sp spareWindow) fits(parent driver.Window, o PopupOptions) bool {
 		sp.owned == o.Owned
 }
 
-// reuse puts a spare window at anchor, at size, and shows it. It
-// returns nil when none fits, or the one that did would not show, and
-// a new window is to be opened.
+// reuse asks a spare window to go to anchor, at size, and to show, and returns it. It returns nil when none fits, or
+// when the one that did refused at once and was closed: a new window is then to be opened. A window may fail after it
+// is returned; see popupFailed.
 func (u *UI) reuse(parent driver.Window, o PopupOptions, anchor geom.Rect, size geom.Size) driver.Window {
 	for i, sp := range u.spare {
 		if !sp.fits(parent, o) {
@@ -755,12 +840,29 @@ func (u *UI) reuse(parent driver.Window, o PopupOptions, anchor geom.Rect, size 
 		u.spare = slices.Delete(u.spare, i, i+1)
 		// What came in while it was hidden was for the popup before.
 		drain(sp.dw)
-		r, ok := sp.dw.(driver.Recycler)
-		if pl, placer := sp.dw.(driver.Placer); !ok || (placer && pl.Place(anchor, size) != nil) || r.Show() != nil {
-			_ = sp.dw.Close()
+		if err := showSpare(sp.dw, anchor, size); err != nil {
+			log.Printf("gunim: a spare popup window failed, so the popup opens in a new window: %v", err)
+			u.closePopupWindow(sp.dw)
 			return nil
 		}
 		return sp.dw
+	}
+	return nil
+}
+
+// showSpare asks a spare window to go to anchor, at size, and to show.
+func showSpare(dw driver.Window, anchor geom.Rect, size geom.Size) error {
+	r, ok := dw.(driver.Recycler)
+	if !ok {
+		return errors.New("gunim: the window cannot be shown again")
+	}
+	if pl, ok := dw.(driver.Placer); ok {
+		if err := pl.Place(anchor, size); err != nil {
+			return fmt.Errorf("gunim: place popup: %w", err)
+		}
+	}
+	if err := r.Show(); err != nil {
+		return fmt.Errorf("gunim: show popup: %w", err)
 	}
 	return nil
 }
@@ -789,12 +891,12 @@ func (u *UI) makeSpare() {
 	u.spare = append(u.spare, spareWindow{dw: dw, parent: u.w.dw})
 }
 
-// hideSpare hides a popup's window to keep for the next popup, and reports whether it did. The window takes the
-// pointer nowhere until the next popup's first frame says where, so as it shows again under the pointer it does not
-// take it from the window under it on the way.
-func hideSpare(dw driver.Window, r driver.Recycler) bool {
+// hideSpare hides a popup's window to keep for the next popup. The window takes the pointer nowhere until the next
+// popup's first frame says where, so as it shows again under the pointer it does not take it from the window under it
+// on the way.
+func hideSpare(dw driver.Window, r driver.Recycler) error {
 	noPointer(dw)
-	return r.Hide() == nil
+	return r.Hide()
 }
 
 // noPointer has a spare popup window take the pointer nowhere; see hideSpare.
@@ -832,6 +934,11 @@ func (u *UI) closeAllPopups() {
 		}
 	}
 	u.popups = nil
+	for _, s := range u.retiring {
+		close(s.stop)
+		_ = s.dw.Close()
+	}
+	u.retiring = nil
 	for _, sp := range u.spare {
 		_ = sp.dw.Close()
 	}
@@ -840,6 +947,14 @@ func (u *UI) closeAllPopups() {
 
 // popupEvent handles one event from a popup's window.
 func (u *UI) popupEvent(e popupEvent) {
+	if e.from != nil && e.from != e.s.dw {
+		// From a window that failed, which the popup has left
+		return
+	}
+	if e.shown && slices.Contains(u.retiring, e.s) {
+		u.retired(e.s)
+		return
+	}
 	if !slices.Contains(u.popups, e.s) {
 		return
 	}
@@ -888,27 +1003,26 @@ func (u *UI) popupInSight() bool {
 	return false
 }
 
-// forward passes a popup window's events to the UI goroutine until the
-// popup closes.
-func (w *Window) forward(s *surface) {
+// forward passes the events of dw, popup s's window, to the UI goroutine until stop closes.
+func (w *Window) forward(s *surface, dw driver.Window, stop <-chan struct{}) {
 	send := func(e popupEvent) bool {
 		select {
 		case w.popupIn <- e:
 			return true
-		case <-s.stop:
+		case <-stop:
 			return false
 		}
 	}
 	for {
 		select {
-		case <-s.stop:
+		case <-stop:
 			return
-		case ev, ok := <-s.dw.Input():
-			if !ok || !send(popupEvent{s: s, ev: ev}) {
+		case ev, ok := <-dw.Input():
+			if !ok || !send(popupEvent{s: s, ev: ev, from: dw}) {
 				return
 			}
-		case _, ok := <-s.dw.Presented():
-			if !ok || !send(popupEvent{s: s, shown: true}) {
+		case _, ok := <-dw.Presented():
+			if !ok || !send(popupEvent{s: s, shown: true, from: dw}) {
 				return
 			}
 		}

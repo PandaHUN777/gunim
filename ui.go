@@ -2408,6 +2408,9 @@ type UI struct {
 	// the ones made ahead of time.
 	spare  []spareWindow
 	spared int
+	// retiring holds the popups that have gone with a frame still on its way to their hidden windows, each kept as
+	// a spare once that frame is reported shown.
+	retiring []*surface
 
 	focus *state
 	// altAlone says Alt is down with nothing pressed since, for [input.AltTapped].
