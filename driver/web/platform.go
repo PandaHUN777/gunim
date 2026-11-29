@@ -225,31 +225,66 @@ func (w *Window) SetTextCaret(r geom.Rect) {
 }
 func (d *Driver) viewportChanged() { d.readViewport(true) }
 
+// viewport is what the browser says of the page's view, in CSS pixels down from
+// the viewport's top, for keyboardCover.
+type viewport struct {
+	// inner is the layout viewport's height, and held what it was as typing began:
+	// a visual viewport shorter than that is a keyboard's doing.
+	inner, held float64
+	// visual says the page has a visual viewport at its own scale, whose top and
+	// height are visualTop and visualHeight.
+	visual                  bool
+	visualTop, visualHeight float64
+	// keys says the browser lays its keyboard over the page and says where it is:
+	// keysTop down and keysHeight tall, no height for no keyboard.
+	keys                bool
+	keysTop, keysHeight float64
+	// edge is the canvas's bottom edge.
+	edge float64
+}
+
+// keyboardCover returns where a phone's keyboard begins, down from the viewport's
+// top, and how much of the canvas it covers. It covers the canvas only where the
+// canvas reaches down to it, as a canvas in the middle of a page has its own bottom
+// edge.
+func keyboardCover(v viewport) (line float64, cover float32) {
+	if v.keys {
+		if v.keysHeight <= 0 {
+			return v.inner, 0
+		}
+		return v.keysTop, float32(max(0, v.edge-v.keysTop))
+	}
+	line = v.inner
+	if v.visual {
+		line = v.visualTop + v.visualHeight
+	}
+	if v.held-line > 0 {
+		cover = float32(max(0, v.edge-line))
+	}
+	return line, cover
+}
+
 // readViewport takes in where the keyboard and safe area are, and with keepField
 // brings a field the keyboard covers back into view. A scroll by the user leaves
 // keepField off, or the page would pull them back.
 func (d *Driver) readViewport(keepField bool) {
 	win := js.Global()
-	height := win.Get("innerHeight").Float()
-	vv := win.Get("visualViewport")
-	bottom := height
-	if !vv.IsUndefined() && !vv.IsNull() {
-		if math.Abs(vv.Get("scale").Float()-1) < .05 {
-			bottom = vv.Get("offsetTop").Float() + vv.Get("height").Float()
-		}
+	v := viewport{inner: win.Get("innerHeight").Float()}
+	if vv := win.Get("visualViewport"); !vv.IsUndefined() && !vv.IsNull() && math.Abs(vv.Get("scale").Float()-1) < .05 {
+		v.visual, v.visualTop, v.visualHeight = true, vv.Get("offsetTop").Float(), vv.Get("height").Float()
 	}
-	// The keyboard covers the canvas only where the canvas reaches down to it, and
-	// a canvas in the middle of a page has its own bottom edge.
-	edge := d.canvas.Call("getBoundingClientRect").Get("bottom").Float()
+	v.edge = d.canvas.Call("getBoundingClientRect").Get("bottom").Float()
 	d.mu.Lock()
 	if d.typing == nil || d.viewportHeight == 0 {
-		d.viewportHeight = height
+		d.viewportHeight = v.inner
 	}
-	var cover float32
-	if d.viewportHeight-bottom > 0 {
-		cover = float32(max(0, edge-bottom))
-	}
+	v.held, v.keys = d.viewportHeight, d.keysOver
 	d.mu.Unlock()
+	if v.keys {
+		r := d.virtualKeys.Get("boundingRect")
+		v.keysTop, v.keysHeight = r.Get("top").Float(), r.Get("height").Float()
+	}
+	bottom, cover := keyboardCover(v)
 	style := win.Call("getComputedStyle", d.safeProbe)
 	read := func(name string) float32 {
 		v, _ := strconv.ParseFloat(strings.TrimSuffix(style.Get(name).String(), "px"), 32)
@@ -278,6 +313,29 @@ func (d *Driver) readViewport(keepField bool) {
 	}
 	d.resized()
 }
+
+// overlayKeys has the browser lay its keyboard over the page and say where it is,
+// or shrink the page's view for it again, where the browser can do the first
+// (Chrome's VirtualKeyboard). Only a page filling the screen has it: there the
+// canvas is pinned, so the view need not shrink for the page to scroll a field up
+// into it, and the shrinking view is what a browser gets wrong in full screen, as
+// Chrome does on a phone with its camera in the screen, leaving the bottom of the
+// page under its keyboard. A page in a browser's window scrolls, and needs the
+// view to shrink.
+func (d *Driver) overlayKeys(on bool) {
+	d.mu.Lock()
+	same := d.keysOver == on || !d.virtualKeys.Truthy()
+	if !same {
+		d.keysOver = on
+	}
+	d.mu.Unlock()
+	if same {
+		return
+	}
+	d.virtualKeys.Set("overlaysContent", on)
+	d.viewportChanged()
+}
+
 func (d *Driver) listenViewport(doc js.Value) {
 	probe := doc.Call("createElement", "div")
 	probe.Get("style").Set("cssText", "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)")
@@ -287,6 +345,10 @@ func (d *Driver) listenViewport(doc js.Value) {
 	if !vv.IsUndefined() && !vv.IsNull() {
 		d.on(vv, "resize", true, func(js.Value) { d.viewportChanged() })
 		d.on(vv, "scroll", true, func(js.Value) { d.viewportChanged() })
+	}
+	if vk := js.Global().Get("navigator").Get("virtualKeyboard"); vk.Truthy() {
+		d.virtualKeys = vk
+		d.on(vk, "geometrychange", true, func(js.Value) { d.viewportChanged() })
 	}
 	d.on(js.Global(), "orientationchange", true, func(js.Value) { d.mu.Lock(); d.viewportHeight = 0; d.mu.Unlock(); d.viewportChanged() })
 	d.on(js.Global(), "resize", true, func(js.Value) { d.viewportChanged() })

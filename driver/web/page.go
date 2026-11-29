@@ -140,6 +140,7 @@ func (d *Driver) fullScreenChanged() {
 		} else {
 			d.unpin()
 		}
+		d.overlayKeys(pins)
 	}
 	d.lockKeys()
 	if changed || pins != pinned {

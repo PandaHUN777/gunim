@@ -956,6 +956,11 @@ func TestFullScreen(t *testing.T) {
 		r.Get("height").Float() != js.Global().Get("innerHeight").Float() {
 		t.Errorf("in full screen the canvas is at %v, %v, %v×%v", r.Get("left"), r.Get("top"), r.Get("width"), r.Get("height"))
 	}
+	// A keyboard is laid over the page, where the browser can, and said where it is.
+	keys := js.Global().Get("navigator").Get("virtualKeyboard")
+	if keys.Truthy() && !keys.Get("overlaysContent").Bool() {
+		t.Error("in full screen, the keyboard shrinks the page's view")
+	}
 	// Asked again, nothing more.
 	w.SetFullScreen(true)
 	if f.asked != 1 {
@@ -999,6 +1004,9 @@ func TestFullScreen(t *testing.T) {
 	}
 	if got := style.Get("cssText").String(); got != before {
 		t.Errorf("after full screen the canvas's style is %q, it was %q", got, before)
+	}
+	if keys.Truthy() && keys.Get("overlaysContent").Bool() {
+		t.Error("after full screen, the keyboard is still laid over the page")
 	}
 	if send("keydown", "F11", "F11", 0) {
 		t.Error("out of full screen, F11 is the program's")
