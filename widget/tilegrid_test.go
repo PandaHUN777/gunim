@@ -533,3 +533,15 @@ func TestTileGridTheKeyboardsOutlineFades(t *testing.T) {
 		t.Fatalf("two frames after a click the outline on 6 is %v in, want fading out", out)
 	}
 }
+
+func TestTileGridCtrlPageKeysAreLeftToTheWindow(t *testing.T) {
+	g, w, run := tileStage(t, 30)
+	press(w, tileAt(5), 1, 0)
+	run(1)
+	sent(w)
+	w.Input(input.KeyPress{Key: input.KeyPageDown, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if _, cur := g.Selected(); cur != 5 || len(sent(w)) != 0 {
+		t.Fatalf("Ctrl+Page Down moved the keyboard to %d; it switches tabs around the grid", cur)
+	}
+}

@@ -493,3 +493,53 @@ func TestTheKeyboardsOutlineGlidesWithCtrlArrows(t *testing.T) {
 		t.Fatalf("a frame after a click made the keyboard's row the selection, the outline is %v in, want fading out", in)
 	}
 }
+
+func TestCtrlPageKeysAreLeftToTheWindow(t *testing.T) {
+	g, w, run, clickRow := multiGrid(t)
+	clickRow(2, 0)
+	sent(w)
+	for _, k := range []input.Key{input.KeyPageDown, input.KeyPageUp} {
+		w.Input(input.KeyPress{Key: k, Mods: input.ModControl})
+	}
+	run(1)
+	if got := sent(w); len(got) != 0 || g.Selected() != 2 {
+		t.Fatalf("Ctrl+Page Down and Up moved the keyboard to %d and sent %v; they switch tabs around the grid", g.Selected(), got)
+	}
+}
+
+func TestSpaceThatSelectsIsNotSearchedFor(t *testing.T) {
+	g, w, run, clickRow := multiGrid(t)
+	var searched []string
+	g.OnType = func(text string, u *gunim.UI) gunim.Intent { searched = append(searched, text); return nil }
+	clickRow(2, 0)
+	for range 2 {
+		w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl, Time: time.Now()})
+		w.Input(input.KeyPress{Key: input.KeySpace, Time: time.Now()})
+		w.Input(input.TextInput{Text: " ", Time: time.Now()})
+	}
+	run(1)
+	if got, want := g.SelectedRows(), [][2]int{{2, 5}}; !slices.Equal(got, want) || len(searched) != 0 {
+		t.Fatalf("Ctrl+Down and Space twice selected %v and searched for %q, want %v and no search", got, searched, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeyF, Time: time.Now()})
+	w.Input(input.TextInput{Text: "f", Time: time.Now()})
+	run(1)
+	if !slices.Equal(searched, []string{"f"}) {
+		t.Fatalf("a letter after the Spaces searched for %q, want \"f\"", searched)
+	}
+}
+
+func TestShiftAfterCtrlArrowsStartsFromTheSelectionWhenItIsSentBack(t *testing.T) {
+	g, w, run, clickRow := multiGrid(t)
+	clickRow(2, 0)
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	run(1)
+	// The application sends the selection back, as the file manager does.
+	g.SetSelectedRows([][2]int{{2, 3}}, 4, stageUI(t, w, run))
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModShift})
+	run(1)
+	if got, want := g.SelectedRows(), [][2]int{{2, 6}}; !slices.Equal(got, want) {
+		t.Fatalf("Shift+Down after Ctrl moves and the selection sent back selected %v, want %v", got, want)
+	}
+}

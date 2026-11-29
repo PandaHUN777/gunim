@@ -32,8 +32,8 @@ var (
 // dozen on screen do. With Aspect set it lays the tiles out in justified rows instead, each tile its own shape.
 //
 // It selects as a [DataGrid] with Multi does: a click, Ctrl and Shift with a click, the arrow keys in two
-// directions, Page Up and Page Down, Home and End, and Ctrl+A. Those keys with Ctrl move the keyboard and leave the
-// selection as it is; Ctrl+Space then adds the tile the keyboard is on or takes it away, and Space adds it when it
+// directions, Page Up and Page Down, Home and End, and Ctrl+A. The arrows, Home and End with Ctrl move the keyboard
+// and leave the selection as it is; Ctrl+Space then adds the tile the keyboard is on or takes it away, and Space adds it when it
 // is not selected. A drag from empty space draws a band that selects
 // the tiles it touches. When the tiles change size or the grid its width, the tiles spring to their new places.
 type TileGrid struct {
@@ -584,6 +584,7 @@ func (g *TileGrid) key(e input.KeyPress, u *gunim.UI) bool {
 	if e.Key == input.KeySpace && e.Mods == 0 && g.cursor >= 0 && !hasRun(g.runs, g.cursor) {
 		// Space selects the tile the keyboard was moved to with Ctrl.
 		g.keyed = true
+		g.typed.tookSpace()
 		g.toggle(g.cursor, u)
 		return true
 	}
@@ -682,7 +683,7 @@ func (g *TileGrid) keyTo(k input.Key, at int, gap bool) (int, bool) {
 	return min(max(to, 0), max(g.n-1, 0)), true
 }
 
-// cursorKey works a key pressed with Ctrl alone: a key that moves the keyboard moves it and leaves the tiles
+// cursorKey works a key pressed with Ctrl alone: an arrow, Home or End moves the keyboard and leaves the tiles
 // selected as they are, and Space adds the tile it is on to the selection or takes it away.
 func (g *TileGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 	if e.Key == input.KeySpace {
@@ -693,13 +694,14 @@ func (g *TileGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 		g.toggle(g.cursor, u)
 		return true
 	}
+	if e.Key == input.KeyPageUp || e.Key == input.KeyPageDown || g.n == 0 {
+		// Ctrl+Page Up and Down are left to the keys around the grid, which switch tabs with them.
+		return false
+	}
 	at, gap := g.keyFrom()
 	to, ok := g.keyTo(e.Key, at, gap)
 	if !ok {
 		return false
-	}
-	if g.n == 0 {
-		return true
 	}
 	g.keyed = true
 	g.setCursor(to, u)

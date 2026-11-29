@@ -159,8 +159,8 @@ type DataGrid struct {
 	// Multi lets several rows be selected: Ctrl with a click adds a row or
 	// takes it away, Shift with a click or a key selects the rows from the
 	// last one picked, and Ctrl+A selects every row. A click below the
-	// rows clears the selection. Ctrl with the arrows, Page Up and Down,
-	// Home or End moves the keyboard and leaves the selection as it is;
+	// rows clears the selection. Ctrl with the arrows, Home or End moves
+	// the keyboard and leaves the selection as it is;
 	// Ctrl+Space then adds the row the keyboard is on or takes it away,
 	// and Space adds it when it is not selected.
 	Multi bool
@@ -1677,7 +1677,7 @@ func (g *DataGrid) key(e input.KeyPress, u *gunim.UI) bool {
 			g.setRuns([][2]int{{0, g.rows}}, u)
 			g.slideFrom(was, had)
 			return true
-		case g.Multi && !e.Mods.Has(input.ModAlt):
+		case g.Multi && e.Mods == input.ModControl:
 			return g.cursorKey(e, u)
 		}
 		return false
@@ -1688,6 +1688,7 @@ func (g *DataGrid) key(e input.KeyPress, u *gunim.UI) bool {
 	if g.Multi && e.Key == input.KeySpace && e.Mods == 0 && g.selected >= 0 && !hasRun(g.runs, g.selected) {
 		// Space selects the row the keyboard was moved to with Ctrl.
 		g.keyed = true
+		g.typed.tookSpace()
 		g.toggleRow(g.selected, u)
 		return true
 	}
@@ -1792,8 +1793,8 @@ func (g *DataGrid) keyTo(k input.Key, at int) (int, bool) {
 	return min(max(to, 0), max(g.rows-1, 0)), true
 }
 
-// cursorKey works a key pressed with Ctrl, with Multi: a key that moves
-// the keyboard moves it and leaves the rows selected as they are, and
+// cursorKey works a key pressed with Ctrl, with Multi: an arrow, Home or
+// End moves the keyboard and leaves the rows selected as they are, and
 // Space adds the row it is on to the selection or takes it away.
 func (g *DataGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 	if e.Key == input.KeySpace {
@@ -1804,12 +1805,14 @@ func (g *DataGrid) cursorKey(e input.KeyPress, u *gunim.UI) bool {
 		g.toggleRow(g.selected, u)
 		return true
 	}
+	if e.Key == input.KeyPageUp || e.Key == input.KeyPageDown || g.rows == 0 {
+		// Ctrl+Page Up and Down are left to the keys around the grid,
+		// which switch tabs with them.
+		return false
+	}
 	to, ok := g.keyTo(e.Key, g.keyRow(e.Key))
 	if !ok {
 		return false
-	}
-	if g.rows == 0 {
-		return true
 	}
 	g.keyed = true
 	if to != g.selected {
@@ -2185,10 +2188,17 @@ func (g *DataGrid) selectedCount() int {
 	return n
 }
 
-// anchorsRuns reports whether runs are the rows from anchor to cursor,
-// both included, as Shift and a key that moves select them.
+// anchorsRuns reports whether runs keep anchor: they are the rows from
+// anchor to cursor, both included, as Shift and a key that moves select
+// them, or anchor is selected and cursor, which Ctrl moved, is not.
 func anchorsRuns(anchor, cursor int, runs [][2]int) bool {
-	if anchor < 0 || cursor < 0 || len(runs) != 1 {
+	if anchor < 0 || cursor < 0 {
+		return false
+	}
+	if hasRun(runs, anchor) && !hasRun(runs, cursor) {
+		return true
+	}
+	if len(runs) != 1 {
 		return false
 	}
 	return runs[0] == [2]int{min(anchor, cursor), max(anchor, cursor) + 1}
