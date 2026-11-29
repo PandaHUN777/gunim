@@ -234,7 +234,9 @@ type PointerRegioner interface {
 // larger part of opening one. Hide takes the window off the screen,
 // keeping it; Show puts it back where Place last put it.
 //
-// Show may return before the window shows, as [Placer.Place] may.
+// Show may return before the window shows, as [Placer.Place] may. Hide
+// then returns the error of a Place or Show that failed with no frame
+// presented since. A window whose Hide returns an error is not kept.
 type Recycler interface {
 	Hide() error
 	Show() error

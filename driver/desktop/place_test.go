@@ -107,8 +107,10 @@ func TestAPopupDrawsTheFrameAfterAPlaceAtItsNewSize(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no frame presented")
 	}
-	if got := w.Size(); got != size {
-		t.Fatalf("the popup is %v, want %v", got, size)
+	// A size that is no whole number of device pixels is rounded to one, as 150 at 125% is 187.5
+	px := 1 / w.Scale()
+	if got := w.Size(); abs(got.W-size.W) > px || abs(got.H-size.H) > px {
+		t.Fatalf("the popup is %v, want %v to within a device pixel", got, size)
 	}
 	w.mu.Lock()
 	drawnW, drawnH, fbW, fbH := w.drawnW, w.drawnH, w.fbW, w.fbH
@@ -150,5 +152,93 @@ func TestPopupRoomIsTheRoomRoundTheWindowsPlace(t *testing.T) {
 	}
 	if want.Below <= 0 || want.Right <= 0 {
 		t.Fatalf("a window on the screen has room %+v, want some below and right of its anchor", want)
+	}
+}
+
+// Hide returns the error of a Place that failed with no frame presented after it, so the window is not kept as a
+// spare.
+func TestHideReturnsTheErrorOfAPlaceThatFailed(t *testing.T) {
+	if display == nil {
+		t.Skip("no display")
+	}
+	parent, err := display.NewWindow(driver.Options{Title: "gunim hide test", Size: geom.Sz(320, 200)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+	dw, err := display.NewWindow(driver.Options{Kind: driver.KindPopup, Parent: parent, Size: geom.Sz(60, 40), Hidden: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dw.Close() }()
+	w := dw.(*Window)
+	if err := w.Hide(); err != nil {
+		t.Fatalf("Hide on a window with no error returned %v", err)
+	}
+	refused := errors.New("refused")
+	if err := w.later(func() error { return refused }); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Hide(); !errors.Is(err, refused) {
+		t.Fatalf("Hide returned %v, want the error of the work before it", err)
+	}
+}
+
+// PopupRoom on a popup takes a Place the main thread has yet to run as done, so a popup opened from it in the same
+// frame gets the room round where it is going. Once the Place has run, PopupRoom gives the room round where it is.
+func TestPopupRoomTakesAPlaceOnItsWayAsDone(t *testing.T) {
+	if display == nil {
+		t.Skip("no display")
+	}
+	if !workAreaAnyThread {
+		t.Skip("PopupRoom waits for the main thread here, and so for the Place")
+	}
+	parent, err := display.NewWindow(driver.Options{Title: "gunim room test", Size: geom.Sz(320, 200)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = parent.Close() }()
+	dw, err := display.NewWindow(driver.Options{Kind: driver.KindPopup, Parent: parent, Size: geom.Sz(60, 40), Hidden: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dw.Close() }()
+	w := dw.(*Window)
+	anchor := geom.Rc(4, 6, 40, 20)
+	before := w.PopupRoom(anchor)
+
+	// The main thread is held, so the Place cannot have run when PopupRoom is asked
+	hold := make(chan struct{})
+	if !display.post(func() { <-hold }) {
+		t.Fatal("the driver has stopped")
+	}
+	if err := w.Place(geom.Rc(150, 90, 20, 20), geom.Sz(150, 110)); err != nil {
+		t.Fatal(err)
+	}
+	early := w.PopupRoom(anchor)
+	close(hold)
+
+	var want driver.Room
+	if err := display.call(func() error {
+		px, py, err := w.gw.GetPos()
+		if err != nil {
+			return err
+		}
+		want = roomRound(anchor, geom.Pt(float32(px), float32(py)), w.coordsPerLogical())
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want == driver.NoRoomLimit {
+		t.Skip("the monitor gives no work area")
+	}
+	if want == before {
+		t.Fatalf("the Place left the popup where it was, with room %+v", want)
+	}
+	if early != want {
+		t.Fatalf("PopupRoom gave %+v before the Place had run, want the room round where it puts the popup, %+v", early, want)
+	}
+	if got := w.PopupRoom(anchor); got != want {
+		t.Fatalf("PopupRoom gave %+v after the Place had run, want %+v", got, want)
 	}
 }
