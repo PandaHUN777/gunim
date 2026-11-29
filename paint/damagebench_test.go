@@ -80,3 +80,19 @@ func BenchmarkDamageOfPartsChangedInManyBoxes(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkRecordingInsideLayers is 12 000 small ops recorded inside two open layers, as a plane's parts are inside
+// its camera: each op widens both layers' bounds.
+func BenchmarkRecordingInsideLayers(b *testing.B) {
+	var p Painter
+	for b.Loop() {
+		p.Reset()
+		outer := p.Layer(LayerOpts{Bounds: geom.Rc(0, 0, 2560, 1420), Opacity: 1})
+		inner := p.Layer(LayerOpts{Bounds: geom.Rc(0, 0, 2560, 1420), Opacity: 1})
+		for i := range 12000 {
+			p.RRect(geom.Rc(float32(i%100*25), float32(i/100*11), 9, 9), 4, dark)
+		}
+		inner()
+		outer()
+	}
+}
