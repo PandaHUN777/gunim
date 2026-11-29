@@ -25,6 +25,35 @@ import (
 	"github.com/marrasen/gunim/text"
 )
 
+// The keyboard covers what of the canvas reaches down past where it begins.
+func TestKeyboardCover(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		v     viewport
+		line  float64
+		cover float32
+	}{
+		{"no keyboard", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, edge: 800}, 800, 0},
+		{"the view shrinks for it", viewport{inner: 800, held: 800, visual: true, visualHeight: 500, edge: 800}, 500, 300},
+		{"the view scrolled down", viewport{inner: 800, held: 800, visual: true, visualTop: 100, visualHeight: 500, edge: 800}, 600, 200},
+		{"a canvas ending above it", viewport{inner: 800, held: 800, visual: true, visualHeight: 500, edge: 400}, 500, 0},
+		{"the page shrinks with it", viewport{inner: 500, held: 800, visual: true, visualHeight: 500, edge: 500}, 500, 0},
+		{"zoomed in", viewport{inner: 800, held: 800, edge: 800}, 800, 0},
+		{"laid over, none up", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, edge: 800}, 800, 0},
+		{"laid over", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, keysTop: 520, keysHeight: 280, edge: 800}, 520, 280},
+		// The browser's rectangle is believed over a visual viewport that says less.
+		{"laid over, the view wrong", viewport{inner: 800, held: 800, visual: true, visualHeight: 560, keys: true, keysTop: 520, keysHeight: 280, edge: 800}, 520, 280},
+		// Laid over with a keyboard up already, it is as tall as it was until the
+		// browser says where it is, and then where it says.
+		{"laid over, not yet said", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, guess: 300, edge: 800}, 500, 300},
+		{"laid over, said since", viewport{inner: 800, held: 800, visual: true, visualHeight: 800, keys: true, keysTop: 520, keysHeight: 280, guess: 300, edge: 800}, 520, 280},
+	} {
+		if line, cover := keyboardCover(c.v); line != c.line || cover != c.cover {
+			t.Errorf("%s: begins at %v covering %v, want %v and %v", c.name, line, cover, c.line, c.cover)
+		}
+	}
+}
+
 func TestUnicodeSelections(t *testing.T) {
 	s := "a😀é日"
 	for _, n := range []int{0, 1, 5, 7, 10} {
@@ -128,6 +157,48 @@ func TestBrowser(t *testing.T) {
 		d.viewportChanged()
 		if w.KeyboardCover() != 0 {
 			t.Fatalf("keyboard cover while closed=%f", w.KeyboardCover())
+		}
+	})
+	t.Run("a keyboard the browser lays over the page", func(t *testing.T) {
+		was := d.virtualKeys
+		defer func() { d.overlayKeys(false); d.virtualKeys = was; d.viewportChanged() }()
+		keys := js.Global().Call("eval", `({overlaysContent: false, boundingRect: {top: 0, height: 0}})`)
+		d.virtualKeys = keys
+		edge := d.canvas.Call("getBoundingClientRect").Get("bottom").Float()
+		d.overlayKeys(true)
+		if !keys.Get("overlaysContent").Bool() || w.KeyboardCover() != 0 {
+			t.Fatalf("laid over: %v, with no keyboard covering %f", keys.Get("overlaysContent").Bool(), w.KeyboardCover())
+		}
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": edge - 70, "height": 300}))
+		d.viewportChanged()
+		if got := w.KeyboardCover(); math.Abs(float64(got)-70) > .01 {
+			t.Fatalf("keyboard 70 up the canvas covers %f", got)
+		}
+		d.overlayKeys(false)
+		if keys.Get("overlaysContent").Bool() || w.KeyboardCover() != 0 {
+			t.Fatalf("given back: %v, covering %f", !keys.Get("overlaysContent").Bool(), w.KeyboardCover())
+		}
+		// A keyboard up already, 50 up the canvas, as full screen comes: it stays
+		// as it was until the browser says where it is, which it may not at once.
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": 0, "height": 0}))
+		inner := js.Global().Get("innerHeight").Float()
+		d.mu.Lock()
+		d.keysTall, d.typing = inner-edge+50, w
+		d.mu.Unlock()
+		defer func() { d.mu.Lock(); d.typing = nil; d.mu.Unlock() }()
+		d.overlayKeys(true)
+		if got := w.KeyboardCover(); math.Abs(float64(got)-50) > .01 {
+			t.Fatalf("laid over with a keyboard up, it covers %f before the browser says", got)
+		}
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": edge - 20, "height": 300}))
+		d.keysMoved()
+		if got := w.KeyboardCover(); math.Abs(float64(got)-20) > .01 {
+			t.Fatalf("said to be 20 up the canvas, it covers %f", got)
+		}
+		keys.Set("boundingRect", js.ValueOf(map[string]any{"top": 0, "height": 0}))
+		d.keysMoved()
+		if w.KeyboardCover() != 0 {
+			t.Fatalf("gone, it covers %f", w.KeyboardCover())
 		}
 	})
 	t.Run("refresh estimate", func(t *testing.T) {

@@ -177,7 +177,15 @@ type Driver struct {
 	safe           geom.Insets
 	keyboard       float32
 	viewportHeight float64
-	lost           bool
+	// virtualKeys is the browser's navigator.virtualKeyboard, where it has one, and
+	// keysOver says it lays the keyboard over the page: see overlayKeys. keysTall
+	// is how tall the keyboard was as the view last shrank for it, and keysGuess
+	// that, while the browser has yet to say where the keyboard it lays over the
+	// page is.
+	virtualKeys         js.Value
+	keysOver            bool
+	keysTall, keysGuess float64
+	lost                bool
 	// lostTimer runs out when a lost context has been gone too long, and lostNote
 	// is what then tells the user.
 	lostTimer *time.Timer
@@ -530,6 +538,14 @@ func (d *Driver) stop() {
 		_, _ = call(js.Global().Get("document"), "exitFullscreen")
 	}
 	d.unpin()
+	d.mu.Lock()
+	over := d.keysOver
+	d.keysOver = false
+	d.mu.Unlock()
+	if over {
+		// The page may start another driver, in a browser's window.
+		d.virtualKeys.Set("overlaysContent", false)
+	}
 	d.forgetPaste(nil)
 	d.raf.Release()
 	d.compassEvent.Release()
