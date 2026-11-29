@@ -481,3 +481,48 @@ func TestTileGridReorderBeforeItsTilesWereLaidOut(t *testing.T) {
 		t.Fatalf("the new tile shows at once, faded in %v", f)
 	}
 }
+
+func TestTileGridCtrlArrowsMoveTheKeyboardAndSpaceSelects(t *testing.T) {
+	g, w, run := tileStage(t, 30)
+	press(w, tileAt(5), 1, 0)
+	run(1)
+	w.Input(input.KeyPress{Key: input.KeyRight, Mods: input.ModControl, Time: time.Now()})
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if got := lastPicked(t, w); !slices.Equal(got.Sel, [][2]int{{5, 6}}) || got.Cursor != 10 {
+		t.Fatalf("Ctrl+Right and Ctrl+Down from 5 sent %+v, want 5 kept and the keyboard on 10", got)
+	}
+	w.Input(input.KeyPress{Key: input.KeySpace, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if got, want := lastPicked(t, w).Sel, [][2]int{{5, 6}, {10, 11}}; !slices.Equal(got, want) {
+		t.Fatalf("Ctrl+Space on 10 selected %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeyLeft, Mods: input.ModControl, Time: time.Now()})
+	w.Input(input.KeyPress{Key: input.KeySpace, Time: time.Now()})
+	run(1)
+	if got, want := lastPicked(t, w).Sel, [][2]int{{5, 6}, {9, 11}}; !slices.Equal(got, want) {
+		t.Fatalf("Space on 9, after Ctrl+Left, selected %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeySpace, Mods: input.ModControl, Time: time.Now()})
+	run(1)
+	if sel, cur := g.Selected(); !slices.Equal(sel, [][2]int{{5, 6}, {10, 11}}) || cur != 9 {
+		t.Fatalf("Ctrl+Space on 9, selected, left %v with the keyboard on %d", sel, cur)
+	}
+}
+
+func TestTileGridTheKeyboardsOutlineFades(t *testing.T) {
+	g, w, run := tileStage(t, 30)
+	press(w, tileAt(5), 1, 0)
+	w.Input(input.FocusRing{On: true})
+	run(60)
+	w.Input(input.KeyPress{Key: input.KeyRight, Mods: input.ModControl, Time: time.Now()})
+	// The tiles take their targets as they are laid out, and move the frame after, as their selection does.
+	run(2)
+	if from, to := g.live[5].cur.Value(), g.live[6].cur.Value(); from <= 0 || from >= 1 || to <= 0 || to >= 1 {
+		t.Fatalf("two frames after Ctrl+Right the outline is %v on 5 and %v on 6, want one fading out and one in", from, to)
+	}
+	run(60)
+	if from, to := g.live[5].cur.Value(), g.live[6].cur.Value(); from != 0 || to != 1 {
+		t.Fatalf("the outline came to rest %v on 5 and %v on 6, want gone and whole", from, to)
+	}
+}

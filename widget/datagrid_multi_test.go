@@ -421,3 +421,76 @@ func TestTheSelectionSlideGoesWithTheAnimationScale(t *testing.T) {
 		t.Errorf("at scale 0 the selection still slides, at %v", g.glideAt)
 	}
 }
+
+func TestCtrlArrowsMoveTheKeyboardAndSpaceSelects(t *testing.T) {
+	g, w, run, clickRow := multiGrid(t)
+	clickRow(2, 0)
+	for range 3 {
+		w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	}
+	run(1)
+	if got := lastChange(t, w); !slices.Equal(got.Sel, [][2]int{{2, 3}}) || got.Cursor != 5 {
+		t.Fatalf("three Ctrl+Down from 2 sent %v with the keyboard on %d, want 2 kept and the keyboard on 5", got.Sel, got.Cursor)
+	}
+	w.Input(input.KeyPress{Key: input.KeySpace, Mods: input.ModControl})
+	run(1)
+	if got, want := lastRows(t, w), [][2]int{{2, 3}, {5, 6}}; !slices.Equal(got, want) {
+		t.Fatalf("Ctrl+Space on 5 selected %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeyUp, Mods: input.ModControl})
+	w.Input(input.KeyPress{Key: input.KeySpace})
+	run(1)
+	if got, want := lastRows(t, w), [][2]int{{2, 3}, {4, 6}}; !slices.Equal(got, want) {
+		t.Fatalf("Space on 4, after Ctrl+Up, selected %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeySpace, Mods: input.ModControl})
+	run(1)
+	if got, want := lastRows(t, w), [][2]int{{2, 3}, {5, 6}}; !slices.Equal(got, want) {
+		t.Fatalf("Ctrl+Space on 4, selected, left %v, want %v", got, want)
+	}
+	w.Input(input.KeyPress{Key: input.KeyEnd, Mods: input.ModControl})
+	run(1)
+	if g.Selected() != 99 || !slices.Equal(g.SelectedRows(), [][2]int{{2, 3}, {5, 6}}) {
+		t.Fatalf("Ctrl+End put the keyboard on %d with %v selected, want 99 and the selection kept", g.Selected(), g.SelectedRows())
+	}
+	w.Input(input.KeyPress{Key: input.KeyHome, Mods: input.ModControl})
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	run(1)
+	sent(w)
+	w.Input(input.KeyPress{Key: input.KeySpace})
+	run(1)
+	if got := sent(w); len(got) != 0 || !slices.Equal(g.SelectedRows(), [][2]int{{2, 3}, {5, 6}}) {
+		t.Fatal("Space on a row already selected changed the selection; it is left to the keys around the grid")
+	}
+}
+
+func TestTheKeyboardsOutlineGlidesWithCtrlArrows(t *testing.T) {
+	g, w, run, clickRow := multiGrid(t)
+	clickRow(2, 0)
+	w.Input(input.FocusRing{On: true})
+	run(1)
+	if g.curIn.Value() > 0.01 {
+		t.Fatal("the keyboard's row is the whole selection, and it is outlined as well")
+	}
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	run(1)
+	if in := g.curIn.Value(); in <= 0 || in >= 1 || g.curY.Value() != 3 {
+		t.Fatalf("a frame after Ctrl+Down the outline is %v in at row %v, want fading in at 3", in, g.curY.Value())
+	}
+	run(60)
+	w.Input(input.KeyPress{Key: input.KeyDown, Mods: input.ModControl})
+	run(1)
+	if y := float64(g.curY.Value()); !between(y, 3, 4) {
+		t.Fatalf("a frame after a second Ctrl+Down the outline is at row %v, want on its way from 3 to 4", y)
+	}
+	run(60)
+	if g.curY.Value() != 4 || g.curIn.Value() != 1 {
+		t.Fatalf("the outline came to rest at row %v, %v in; want 4, all in", g.curY.Value(), g.curIn.Value())
+	}
+	clickRow(4, 0)
+	run(1)
+	if in := g.curIn.Value(); in <= 0 || in >= 1 {
+		t.Fatalf("a frame after a click made the keyboard's row the selection, the outline is %v in, want fading out", in)
+	}
+}
