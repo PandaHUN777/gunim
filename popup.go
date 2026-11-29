@@ -168,6 +168,8 @@ type surface struct {
 	// and so never shown.
 	stale   bool
 	closing bool
+	// broken says the window refused a frame, so it is closed and not kept as a spare.
+	broken bool
 	// edgeSwipes is the bands last handed dw to keep from the system's
 	// edge gestures.
 	edgeSwipes []geom.Rect
@@ -400,6 +402,7 @@ func (u *UI) framePopup(s *surface, f Frame) {
 	u.stampClock(s.dw)
 	if err := s.dw.Present(pp.Ops(), everything); err != nil {
 		u.w.err = fmt.Errorf("gunim: present popup: %w", err)
+		s.broken = true
 		u.closePopup(s)
 		return
 	}
@@ -685,28 +688,62 @@ func (u *UI) dropPopup(s *surface) {
 	if s.dw == nil {
 		return
 	}
-	close(s.stop)
-	// Kept, hidden, for the next popup, unless a frame is still on its
-	// way to it, whose report would reach that popup instead. Each kind
-	// of window keeps its own few. It keeps the parent it was opened
-	// from: by now the opener's own popup may have gone.
-	sp := spareWindow{dw: s.dw, parent: s.parent, passthrough: s.opts.Passthrough, over: s.opts.Over,
-		above: s.opts.Above, owned: s.opts.Owned}
+	// Kept, hidden, for the next popup. Each kind of window keeps its
+	// own few. It keeps the parent it was opened from: by now the
+	// opener's own popup may have gone.
 	alike := 0
 	for _, o := range u.spare {
-		if o.fits(sp.parent, s.opts) {
+		if o.fits(s.parent, s.opts) {
 			alike++
 		}
 	}
-	if r, ok := s.dw.(driver.Recycler); ok && !s.inFlight && alike < mostSpare && hideSpare(s.dw, r) {
-		u.spare = append(u.spare, sp)
+	for _, o := range u.retiring {
+		if o.spare().fits(s.parent, s.opts) {
+			alike++
+		}
+	}
+	if r, ok := s.dw.(driver.Recycler); ok && !s.broken && alike < mostSpare && hideSpare(s.dw, r) {
+		if s.inFlight {
+			// A frame is still on its way to the window, and its report would reach the next popup: the window is
+			// kept once the report has come
+			u.retiring = append(u.retiring, s)
+			return
+		}
+		close(s.stop)
+		u.spare = append(u.spare, s.spare())
 		return
 	}
-	_ = s.dw.Close()
-	// A spare kept for a popup of this one's has lost its parent.
+	close(s.stop)
+	u.closePopupWindow(s.dw)
+}
+
+// spare is s's window as a spare for the next popup like s.
+func (s *surface) spare() spareWindow {
+	return spareWindow{dw: s.dw, parent: s.parent, passthrough: s.opts.Passthrough, over: s.opts.Over,
+		above: s.opts.Above, owned: s.opts.Owned}
+}
+
+// retired keeps s's window as a spare, now that the last frame handed to it has been shown.
+func (u *UI) retired(s *surface) {
+	u.retiring = slices.DeleteFunc(u.retiring, func(p *surface) bool { return p == s })
+	close(s.stop)
+	u.spare = append(u.spare, s.spare())
+}
+
+// closePopupWindow closes a popup's window dw, and the windows kept for popups opened from it.
+func (u *UI) closePopupWindow(dw driver.Window) {
+	_ = dw.Close()
 	u.spare = slices.DeleteFunc(u.spare, func(sp spareWindow) bool {
-		if sp.parent == s.dw {
+		if sp.parent == dw {
 			_ = sp.dw.Close()
+			return true
+		}
+		return false
+	})
+	u.retiring = slices.DeleteFunc(u.retiring, func(s *surface) bool {
+		if s.parent == dw {
+			close(s.stop)
+			_ = s.dw.Close()
 			return true
 		}
 		return false
@@ -832,6 +869,11 @@ func (u *UI) closeAllPopups() {
 		}
 	}
 	u.popups = nil
+	for _, s := range u.retiring {
+		close(s.stop)
+		_ = s.dw.Close()
+	}
+	u.retiring = nil
 	for _, sp := range u.spare {
 		_ = sp.dw.Close()
 	}
@@ -840,6 +882,10 @@ func (u *UI) closeAllPopups() {
 
 // popupEvent handles one event from a popup's window.
 func (u *UI) popupEvent(e popupEvent) {
+	if e.shown && slices.Contains(u.retiring, e.s) {
+		u.retired(e.s)
+		return
+	}
 	if !slices.Contains(u.popups, e.s) {
 		return
 	}

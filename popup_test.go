@@ -308,6 +308,71 @@ func TestAClosedPopupsWindowIsKeptForTheNext(t *testing.T) {
 	}
 }
 
+// A popup that goes while a frame is on its way to its window keeps the window. It is hidden at once, a popup
+// opened meanwhile takes another, and it is kept for the next popup once the frame is reported shown.
+func TestAPopupGoneWithAFrameOnItsWayKeepsItsWindow(t *testing.T) {
+	w, opener, _, pop := openMenu(t, nil)
+	first := popupWindow(t, w)
+	gone := w.ui.popups[0]
+	pop.Close()
+	// The frame openMenu presented is never reported shown
+	for range 120 {
+		if len(w.ui.popups) == 0 {
+			break
+		}
+		run(w, 1)
+	}
+	if len(w.ui.popups) != 0 || !first.Hidden() {
+		t.Fatalf("closed, there are %d popups, the window hidden %v", len(w.ui.popups), first.Hidden())
+	}
+	if len(w.ui.spare) != 0 || len(w.ui.retiring) != 1 {
+		t.Fatalf("with a frame on its way there are %d spare windows and %d waiting, want 0 and 1", len(w.ui.spare), len(w.ui.retiring))
+	}
+	next := w.ui.OpenPopup(opener, newMenu(), PopupOptions{Anchor: geom.Rect{Max: geom.Pt(100, 50)}})
+	run(w, 1)
+	if popupWindow(t, w) == first {
+		t.Fatal("a popup opened in a window with another popup's frame still on its way")
+	}
+	shown(w, first)
+	run(w, 1)
+	if len(w.ui.retiring) != 0 || len(w.ui.spare) != 1 || w.ui.spare[0].dw != first {
+		t.Fatalf("the frame shown, there are %d waiting and %d spare windows, want 0 and the first as the one spare", len(w.ui.retiring), len(w.ui.spare))
+	}
+	select {
+	case <-gone.stop:
+	default:
+		t.Fatal("the frame shown, the gone popup's goroutine was not told to stop")
+	}
+	if !next.Open() || len(w.ui.popups) != 1 {
+		t.Fatalf("the report for the gone popup reached the open one: open %v, %d popups", next.Open(), len(w.ui.popups))
+	}
+}
+
+// Closing the window closes a popup's window that waits for its last frame, and stops its goroutine.
+func TestClosingTheWindowLetsAWaitingPopupWindowGo(t *testing.T) {
+	w, _, _, pop := openMenu(t, nil)
+	gone := w.ui.popups[0]
+	pop.Close()
+	for range 120 {
+		if len(w.ui.popups) == 0 {
+			break
+		}
+		run(w, 1)
+	}
+	if len(w.ui.retiring) != 1 {
+		t.Fatalf("%d popup windows wait for their last frame, want 1", len(w.ui.retiring))
+	}
+	w.Close()
+	if len(w.ui.retiring) != 0 {
+		t.Fatalf("closed, %d popup windows still wait", len(w.ui.retiring))
+	}
+	select {
+	case <-gone.stop:
+	default:
+		t.Fatal("closed, the gone popup's goroutine was not told to stop")
+	}
+}
+
 // An offscreen window has no loop, so its Close closes its popups
 // itself: their goroutines stop, and let the window go.
 func TestClosingAnOffscreenWindowClosesItsPopups(t *testing.T) {

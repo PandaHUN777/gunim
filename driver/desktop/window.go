@@ -63,6 +63,9 @@ type Window struct {
 	in        *inbox.Inbox
 	presented chan driver.Frame
 	frames    chan frame
+	// placed is closed once the main thread has run the last Place or Show, and nil with none asked for since the
+	// last frame. The engine's goroutine alone touches it.
+	placed chan struct{}
 	// heldAt is the held clock's time the engine stamps the frames it presents with, or zero; see HoldClock. The
 	// engine's goroutine alone touches it.
 	heldAt time.Time
@@ -147,8 +150,8 @@ type Window struct {
 	// render thread swapped, and drew is nudged after each swap.
 	drawnW, drawnH int
 	drew           chan struct{}
-	// placing says Place is sizing the window, which then waits for no frame at the new size. It is used on the main
-	// thread.
+	// placing says Place is sizing or moving the window, which then waits for no frame at the new size. It is used
+	// on the main thread.
 	placing bool
 	// least is the window's least size in logical pixels; see SetMinSize. It is used on the main thread.
 	least geom.Size
@@ -298,7 +301,8 @@ func (w *Window) Present(ops []paint.Op, damage []geom.Rect) error {
 	select {
 	case <-w.quit:
 		return errClosed
-	case w.frames <- frame{ops, damage, w.heldAt}:
+	case w.frames <- frame{ops, damage, w.heldAt, w.placed}:
+		w.placed = nil
 		return nil
 	default:
 		return errors.New("desktop: Present called with a frame already in flight")
@@ -799,7 +803,17 @@ func (w *Window) attach(anchor geom.Rect) error {
 var popupDebug = os.Getenv("GUNIM_DEBUG_POPUP") == "1"
 
 // PopupRoom implements [driver.PopupRoomer]. Where the window or its monitor cannot say, there is no end to the room.
+// It waits for the main thread only where the work area must be read there.
 func (w *Window) PopupRoom(anchor geom.Rect) driver.Room {
+	if workAreaAnyThread {
+		w.mu.Lock()
+		gone, origin, scale, perCoord := w.gone, w.origin, w.scale, w.perCoord
+		w.mu.Unlock()
+		if gone || perCoord <= 0 {
+			return driver.NoRoomLimit
+		}
+		return roomRound(anchor, origin, scale/perCoord)
+	}
 	room := driver.NoRoomLimit
 	_ = w.d.call(func() error {
 		if w.closed {
@@ -809,22 +823,27 @@ func (w *Window) PopupRoom(anchor geom.Rect) driver.Room {
 		if err != nil {
 			return err
 		}
-		f := w.coordsPerLogical()
-		a := geom.Rect{
-			Min: geom.Pt(float32(px)+anchor.Min.X*f, float32(py)+anchor.Min.Y*f),
-			Max: geom.Pt(float32(px)+anchor.Max.X*f, float32(py)+anchor.Max.Y*f),
-		}
-		area := popupArea(a, workArea)
-		if area.Empty() || f <= 0 {
-			return nil
-		}
-		room = driver.Room{
-			Below: (area.Max.Y - a.Max.Y) / f, Above: (a.Min.Y - area.Min.Y) / f,
-			Left: (a.Min.X - area.Min.X) / f, Right: (area.Max.X - a.Min.X) / f,
-		}
+		room = roomRound(anchor, geom.Pt(float32(px), float32(py)), w.coordsPerLogical())
 		return nil
 	})
 	return room
+}
+
+// roomRound is the room the work area leaves round anchor, in logical pixels. anchor is in the space of a window
+// whose client area starts at origin on the screen, with f screen coordinates per logical pixel.
+func roomRound(anchor geom.Rect, origin geom.Point, f float32) driver.Room {
+	a := geom.Rect{
+		Min: geom.Pt(origin.X+anchor.Min.X*f, origin.Y+anchor.Min.Y*f),
+		Max: geom.Pt(origin.X+anchor.Max.X*f, origin.Y+anchor.Max.Y*f),
+	}
+	area := popupArea(a, workArea)
+	if area.Empty() || f <= 0 {
+		return driver.NoRoomLimit
+	}
+	return driver.Room{
+		Below: (area.Max.Y - a.Max.Y) / f, Above: (a.Min.Y - area.Min.Y) / f,
+		Left: (a.Min.X - area.Min.X) / f, Right: (area.Max.X - a.Min.X) / f,
+	}
 }
 
 // popupArea is the work area a popup for anchor a is kept inside: the
@@ -924,21 +943,37 @@ func (w *Window) hasFocus() bool { return w.focused.Load() }
 // Transparent implements [driver.Transparent].
 func (w *Window) Transparent() bool { return w.transparent }
 
-// Place implements [driver.Placer].
+// later runs f on the main thread without waiting for it. The frame presented next is drawn once f has run, and
+// Present returns f's error.
+func (w *Window) later(f func() error) error {
+	done := make(chan struct{})
+	posted := w.d.post(func() {
+		defer close(done)
+		if err := f(); err != nil {
+			w.fail(err)
+		}
+	})
+	if !posted {
+		return errStopped
+	}
+	w.placed = done
+	return nil
+}
+
+// Place implements [driver.Placer]. It returns before the window has moved; see later.
 func (w *Window) Place(anchor geom.Rect, size geom.Size) error {
-	return w.d.call(func() error {
+	return w.later(func() error {
 		if w.closed || w.parent == nil {
 			return nil
 		}
+		// The render thread draws the next frame once this has run, so the window waits for none here
+		w.placing = true
+		defer func() { w.placing = false }()
 		f := w.coordsPerLogical()
 		ww, wh := max(1, int(size.W*f+0.5)), max(1, int(size.H*f+0.5))
 		cw, ch, gerr := w.gw.GetSize()
 		if gerr == nil && (cw != ww || ch != wh) {
-			// The engine waits on this call, and draws the frame at the new size after it
-			w.placing = true
-			err := w.gw.SetSize(ww, wh)
-			w.placing = false
-			if err != nil {
+			if err := w.gw.SetSize(ww, wh); err != nil {
 				return err
 			}
 		}
@@ -1273,6 +1308,9 @@ type frame struct {
 	damage []geom.Rect
 	// held is the held clock's time the engine stamped the frame with, or zero on the wall clock; see HoldClock.
 	held time.Time
+	// placed is closed once the window is where the frame was laid out for, and nil for a frame that waits for
+	// nothing; see Window.later.
+	placed <-chan struct{}
 }
 
 // render is the window's render thread. It owns the GL context: it
@@ -1363,6 +1401,14 @@ func (w *Window) render() {
 			}
 		}
 		sharpen = nil
+		if f.placed != nil {
+			// The main thread is still sizing, moving or showing the window for this frame
+			select {
+			case <-f.placed:
+			case <-w.quit:
+				return
+			}
+		}
 		taken := time.Now()
 		if !redraw && held {
 			// The frame held for again gives way to this one.
@@ -1800,9 +1846,9 @@ func (w *Window) Hide() error {
 	})
 }
 
-// Show implements [driver.Recycler].
+// Show implements [driver.Recycler]. It returns before the window shows; see later.
 func (w *Window) Show() error {
-	return w.d.call(func() error {
+	return w.later(func() error {
 		if w.closed {
 			return errStopped
 		}
