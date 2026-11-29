@@ -154,14 +154,17 @@ type Steady interface {
 // event was handled by, overheard aside; the nodes the pointer entered
 // and left, and the focus gained and lost; the view an [Update], a
 // [Publish] or a changed [Patch] reached; the node whose handler, or
-// whose [UI.After] timer, called [UI.Invalidate]. A SteadyApart node
+// whose [UI.After] timer, called [UI.Invalidate]; a node mounted, moved
+// or removed, with the parent it moved from; the node that opened a popup,
+// as the popup opens and closes; the window's title bar, as its title
+// changes. A SteadyApart node
 // with none of them inside it is carried where its key holds, as in a
-// calm frame. So a click on one row leaves the other rows carried.
+// calm frame. So a click on one row leaves the other rows carried, and
+// so does a menu closing over them.
 //
 // What the engine can lay on no node still draws the whole window anew:
 // [UI.Invalidate] from outside a handler or a timer, a theme change or a
-// zoom, a scroll, a drag over the window, a popup shown, a node mounted
-// or removed.
+// zoom, a scroll, a drag over the window, a popup moved to a new anchor.
 //
 // Overheard input ([Overhearer]) reaches no node: a SteadyApart node
 // that draws what it overhears has it in its key, or calls

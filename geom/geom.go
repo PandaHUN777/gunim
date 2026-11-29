@@ -5,8 +5,6 @@
 // rounding each frame is what makes motion look stepped.
 package geom
 
-import "math"
-
 // Point is a position in logical pixels.
 type Point struct{ X, Y float32 }
 
@@ -87,8 +85,8 @@ type Insets struct{ Top, Right, Bottom, Left float32 }
 // Uniform returns insets with the same value on all four sides.
 func Uniform(v float32) Insets { return Insets{v, v, v, v} }
 
-func min32(a, b float32) float32 { return float32(math.Min(float64(a), float64(b))) }
-func max32(a, b float32) float32 { return float32(math.Max(float64(a), float64(b))) }
+func min32(a, b float32) float32 { return min(a, b) }
+func max32(a, b float32) float32 { return max(a, b) }
 
 // Normalized returns r with Min and Max swapped where needed, so that
 // Min really is the top-left corner. A transform with a negative scale
