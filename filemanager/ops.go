@@ -238,6 +238,7 @@ func runJob(ctx context.Context, j job, e env) (record, error) {
 	switch j.kind {
 	case OpCopy, OpMove, OpDelete, OpZip, OpExtract:
 		r.spreading()
+	default:
 	}
 	var err error
 	switch j.kind {

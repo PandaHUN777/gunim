@@ -146,11 +146,12 @@ func (s *slowFS) EvalSymlinks(path string) (string, error) {
 // under src, written with slashes.
 func manyFiles(t *testing.T, root string, n int) []string {
 	t.Helper()
-	var rels []string
+	rels := make([]string, 0, n)
 	for i := range n {
 		rels = append(rels, fmt.Sprintf("d%d/in/f%d.txt", i%4, i))
 	}
-	spec := []string{"dst/"}
+	spec := make([]string, 0, 1+len(rels))
+	spec = append(spec, "dst/")
 	for _, rel := range rels {
 		spec = append(spec, "src/"+rel)
 	}
@@ -217,7 +218,7 @@ func TestACopyOnASpreaderKeepsManyFilesGoing(t *testing.T) {
 // Many files copied into their own folder on a Spreader each take a name of their own.
 func TestManyFilesCopiedIntoTheirOwnFolderTakeNamesOfTheirOwn(t *testing.T) {
 	root := t.TempDir()
-	var srcs []string
+	srcs := make([]string, 0, 20)
 	for i := range 20 {
 		name := fmt.Sprintf("f%d.txt", i)
 		tree(t, root, name)
@@ -240,7 +241,7 @@ func TestManyFilesCopiedIntoTheirOwnFolderTakeNamesOfTheirOwn(t *testing.T) {
 // A copy of many items on a Spreader asks about each one already there, one at a time, and leaves the others free.
 func TestACopyOnASpreaderAsksAboutEachClash(t *testing.T) {
 	root := t.TempDir()
-	var srcs []string
+	srcs := make([]string, 0, 20)
 	for i := range 20 {
 		name := fmt.Sprintf("f%d.txt", i)
 		tree(t, root, "src/"+name)
@@ -380,7 +381,7 @@ func zipNames(t *testing.T, path string) []string {
 		t.Fatal(err)
 	}
 	defer func() { _ = zr.Close() }()
-	var out []string
+	out := make([]string, 0, len(zr.File))
 	for _, f := range zr.File {
 		rc, err := f.Open()
 		if err != nil {
@@ -477,7 +478,7 @@ func TestAnArchiveOnASpreaderExtractsWhole(t *testing.T) {
 func TestUploadsToASpreaderGoManyAtOnce(t *testing.T) {
 	root := t.TempDir()
 	tree(t, root, "dst/f3.txt")
-	var streams []*input.Stream
+	streams := make([]*input.Stream, 0, 30)
 	for i := range 30 {
 		body := fmt.Sprint("file ", i)
 		streams = append(streams, input.NewStream(fmt.Sprintf("f%d.txt", i), "", int64(len(body)), io.NopCloser(strings.NewReader(body))))

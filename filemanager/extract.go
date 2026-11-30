@@ -228,11 +228,11 @@ func (x *extractor) zipFile(f *zip.File, mode fs.FileMode) error {
 		if err != nil {
 			return err
 		}
-		bytes := x.r.p.bytes
+		before := x.r.p.bytes
 		err = errors.Join(x.file(f.Name, rc, int64(f.UncompressedSize64), mode, f.Modified, true), rc.Close())
 		if x.retry(f, err) {
 			// What came out goes, and does not count.
-			x.r.p.bytes = bytes
+			x.r.p.bytes = before
 			if p, ierr := x.inside(f.Name); ierr == nil {
 				_ = x.r.env.fs.Remove(p)
 			}

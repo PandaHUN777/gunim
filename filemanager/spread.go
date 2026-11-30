@@ -215,7 +215,7 @@ func (r *runner) readDir(dir string) ([]fs.DirEntry, error) {
 
 // measureSpread is measure on a flight: it reads the folders under path many at once, and keeps what it reads for
 // the operation.
-func (r *runner) measureSpread(path string) (items int, bytes int64, err error) {
+func (r *runner) measureSpread(path string) (items int, size int64, err error) {
 	f, fsys := r.fl, r.env.fs
 	info, err := fsys.Lstat(path)
 	if err != nil {
@@ -224,10 +224,10 @@ func (r *runner) measureSpread(path string) (items int, bytes int64, err error) 
 	f.infos[path] = info
 	items = 1
 	if info.Mode().IsRegular() {
-		bytes = info.Size()
+		size = info.Size()
 	}
 	if !realDir(info) {
-		return items, bytes, nil
+		return items, size, nil
 	}
 
 	ctx, cancel := context.WithCancel(r.ctx)
@@ -284,7 +284,7 @@ func (r *runner) measureSpread(path string) (items int, bytes int64, err error) 
 		defer mu.Unlock()
 		f.lists[dir] = es
 		items += n
-		bytes += b
+		size += b
 	}
 	wg.Add(1)
 	go list(path)
@@ -315,7 +315,7 @@ func (r *runner) measureSpread(path string) (items int, bytes int64, err error) 
 	if first == nil {
 		first = r.ctx.Err()
 	}
-	return items, bytes, first
+	return items, size, first
 }
 
 // readTaken reads the names in dest once, so a copy of many items into it knows which are free without asking of
@@ -490,10 +490,10 @@ type ahead struct {
 // readAhead reads the small files among items ahead of the operation, up to its spread at once and no further
 // ahead than that. It returns, for each item, where what it holds comes, or nil for one left to be read in its
 // turn, and what stops the reading.
-func (r *runner) readAhead(items []treeItem) ([]*ahead, func()) {
+func (r *runner) readAhead(items []treeItem) (out []*ahead, stop func()) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	slots := make(chan struct{}, r.fl.n)
-	out := make([]*ahead, len(items))
+	out = make([]*ahead, len(items))
 	for i, it := range items {
 		if it.info.Mode().IsRegular() && it.info.Size() < smallFile {
 			out[i] = &ahead{c: make(chan fetched, 1), done: func() { <-slots }}
