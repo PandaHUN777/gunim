@@ -430,8 +430,13 @@ func (x *extractor) file(name string, in io.Reader, size int64, mode fs.FileMode
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", ps.Show(p), err)
 	}
-	poured := x.r.pourAs(w, in, x.archive, ps.Show(p), count)
-	if werr := errors.Join(poured, w.Close()); werr != nil {
+	to, end := bigWriter(fsys, w, size)
+	poured := x.r.pourAs(to, in, x.archive, ps.Show(p), count)
+	ended := end(poured)
+	if ended != nil {
+		ended = fmt.Errorf("writing %s: %w", ps.Show(p), ended)
+	}
+	if werr := errors.Join(poured, ended, w.Close()); werr != nil {
 		return werr
 	}
 	warning, err := stampExtracted(fsys, p, mode, mod)

@@ -526,3 +526,35 @@ func (r *runner) readAhead(items []treeItem) ([]*ahead, func()) {
 		wg.Wait()
 	}
 }
+
+// bigWriter is out for a file of size bytes, or -1 where that is not known, on fsys. On a Spreader, a file of
+// smallFile or more is written through out's own ReadFrom, which keeps many writes on their way at once where
+// Write sends one after another. end ends the writing: with abort nil it waits for the last write and returns how
+// the writing went, and with abort set it stops the writing and returns nil.
+func bigWriter(fsys FS, out io.Writer, size int64) (w io.Writer, end func(abort error) error) {
+	rf, ok := out.(io.ReaderFrom)
+	if !ok || spreadOf(fsys) <= 1 || size >= 0 && size < smallFile {
+		return out, func(error) error { return nil }
+	}
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := rf.ReadFrom(pr)
+		// Writes after a failure fail with it, rather than wait.
+		pr.CloseWithError(err)
+		done <- err
+	}()
+	var once sync.Once
+	return pw, func(abort error) (err error) {
+		once.Do(func() {
+			if abort != nil {
+				pw.CloseWithError(abort)
+				<-done
+				return
+			}
+			_ = pw.Close()
+			err = <-done
+		})
+		return err
+	}
+}

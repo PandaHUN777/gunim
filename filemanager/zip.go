@@ -103,17 +103,18 @@ func (r *runner) zipAll(srcs []string, dest, name, password string) error {
 	if to.ID() == from.ID() {
 		skip = part
 	}
+	zout, end := bigWriter(to, out, -1)
 	// Each item is protected with the password, where it is not empty.
-	zw := zipcrypt.NewWriter(zip.NewWriter(out), password)
+	zw := zipcrypt.NewWriter(zip.NewWriter(zout), password)
 	for _, src := range srcs {
 		if err := r.zipTree(zw, src, skip); err != nil {
-			return errors.Join(err, zw.Close(), out.Close(), to.Remove(part))
+			return errors.Join(err, zw.Close(), end(err), out.Close(), to.Remove(part))
 		}
 	}
 	if err := zw.Close(); err != nil {
-		return errors.Join(fmt.Errorf("writing %s: %w", tps.Show(path), err), out.Close(), to.Remove(part))
+		return errors.Join(fmt.Errorf("writing %s: %w", tps.Show(path), err), end(err), out.Close(), to.Remove(part))
 	}
-	if err := out.Close(); err != nil {
+	if err := errors.Join(end(nil), out.Close()); err != nil {
 		return errors.Join(fmt.Errorf("writing %s: %w", tps.Show(path), err), to.Remove(part))
 	}
 	// Made meanwhile, it is not written over.

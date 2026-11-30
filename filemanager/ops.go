@@ -746,8 +746,9 @@ func putFile(ctx context.Context, fsys FS, in io.Reader, src, dst string, info f
 	if err != nil {
 		return Warning{}, fmt.Errorf("writing %s: %w", dst, err)
 	}
+	to, end := bigWriter(fsys, out, info.Size())
 	fail := func(e error) (Warning, error) {
-		return Warning{}, errors.Join(e, out.Close(), fsys.Remove(part))
+		return Warning{}, errors.Join(e, end(e), out.Close(), fsys.Remove(part))
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -755,7 +756,7 @@ func putFile(ctx context.Context, fsys FS, in io.Reader, src, dst string, info f
 		}
 		n, rerr := in.Read(buf)
 		if n > 0 {
-			if _, err := out.Write(buf[:n]); err != nil {
+			if _, err := to.Write(buf[:n]); err != nil {
 				return fail(fmt.Errorf("writing %s: %w", dst, err))
 			}
 			if err := wrote(n); err != nil {
@@ -769,7 +770,7 @@ func putFile(ctx context.Context, fsys FS, in io.Reader, src, dst string, info f
 			return fail(fmt.Errorf("reading %s: %w", src, rerr))
 		}
 	}
-	if err := out.Close(); err != nil {
+	if err := errors.Join(end(nil), out.Close()); err != nil {
 		return Warning{}, errors.Join(fmt.Errorf("writing %s: %w", dst, err), fsys.Remove(part))
 	}
 	w := Warning{Path: dst}

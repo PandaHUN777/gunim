@@ -27,11 +27,13 @@ type slowFS struct {
 	FS
 	delay  time.Duration
 	spread int
-	// failOpen, where set, is the name of a file Open fails.
-	failOpen string
+	// failOpen, where set, is the name of a file Open fails, and failReadFrom has a file's ReadFrom fail part way.
+	failOpen     string
+	failReadFrom bool
 
-	mu       sync.Mutex
-	on, most int
+	mu        sync.Mutex
+	on, most  int
+	readFroms int
 }
 
 func newSlowFS(delay time.Duration) *slowFS {
@@ -85,7 +87,28 @@ func (s *slowFS) Open(path string) (io.ReadSeekCloser, error) {
 
 func (s *slowFS) Create(path string) (io.WriteCloser, error) {
 	s.wait()
-	return s.FS.Create(path)
+	w, err := s.FS.Create(path)
+	if err != nil {
+		return nil, err
+	}
+	return slowFile{WriteCloser: w, s: s}, nil
+}
+
+// slowFile is a file slowFS writes, whose ReadFrom it counts.
+type slowFile struct {
+	io.WriteCloser
+	s *slowFS
+}
+
+func (f slowFile) ReadFrom(r io.Reader) (int64, error) {
+	f.s.mu.Lock()
+	f.s.readFroms++
+	f.s.mu.Unlock()
+	if f.s.failReadFrom {
+		n, _ := io.CopyN(f.WriteCloser, r, 1000)
+		return n, errors.New("the server stopped taking writes")
+	}
+	return io.Copy(struct{ io.Writer }{f.WriteCloser}, r)
 }
 
 func (s *slowFS) Mkdir(path string, perm fs.FileMode) error {
@@ -481,5 +504,67 @@ func TestUploadsToASpreaderGoManyAtOnce(t *testing.T) {
 	}
 	if slow.mostAtOnce() < 8 {
 		t.Fatalf("at most %d calls were on their way at once", slow.mostAtOnce())
+	}
+}
+
+// A big file copied on a Spreader goes through the file's own ReadFrom, whole.
+func TestABigFileOnASpreaderGoesThroughReadFrom(t *testing.T) {
+	root := t.TempDir()
+	tree(t, root, "dst/")
+	body := bytes.Repeat([]byte("0123456789abcdef"), 3*smallFile/16)
+	if err := os.WriteFile(at(root, "big.bin"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slow := newSlowFS(time.Millisecond)
+	var last progress
+	e := slowEnv(root, slow, answer{}, nil)
+	e.report = func(p progress) { last = p }
+	if _, err := runJob(context.Background(), job{kind: OpCopy, dest: at(root, "dst"), srcs: []string{at(root, "big.bin")}}, e); err != nil {
+		t.Fatal(err)
+	}
+	if got := contents(t, at(root, "dst/big.bin")); got != string(body) {
+		t.Fatalf("the copy holds %d bytes, want %d", len(got), len(body))
+	}
+	if slow.readFroms != 1 {
+		t.Fatalf("ReadFrom wrote %d files, want 1", slow.readFroms)
+	}
+	if last.bytes != int64(len(body)) {
+		t.Fatalf("the progress says %d bytes, want %d", last.bytes, len(body))
+	}
+}
+
+// A big file whose writing fails on a Spreader stops the copy, says so, and leaves no part file.
+func TestABigFileThatFailsOnASpreaderLeavesNoPartFile(t *testing.T) {
+	root := t.TempDir()
+	tree(t, root, "dst/")
+	if err := os.WriteFile(at(root, "big.bin"), make([]byte, 3*smallFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slow := newSlowFS(time.Millisecond)
+	slow.failReadFrom = true
+	_, err := runJob(context.Background(), job{kind: OpCopy, dest: at(root, "dst"), srcs: []string{at(root, "big.bin")}},
+		slowEnv(root, slow, answer{}, nil))
+	if err == nil || !strings.Contains(err.Error(), "stopped taking writes") {
+		t.Fatalf("err = %v, want the server's", err)
+	}
+	if got := names(t, at(root, "dst")); len(got) != 0 {
+		t.Fatalf("the failed copy left %v", got)
+	}
+}
+
+// A small file, and one on a file system that is no Spreader, are written as they were.
+func TestBigWriterLeavesTheRestAlone(t *testing.T) {
+	var b bytes.Buffer
+	for _, c := range []struct {
+		fsys FS
+		size int64
+	}{
+		{newSlowFS(0), 10},
+		{LocalFS(), 3 * smallFile},
+	} {
+		w, end := bigWriter(c.fsys, &b, c.size)
+		if w != io.Writer(&b) || end(nil) != nil {
+			t.Fatalf("a file of %d bytes on %T is written through something else", c.size, c.fsys)
+		}
 	}
 }
