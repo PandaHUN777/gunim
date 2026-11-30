@@ -227,11 +227,19 @@ type runner struct {
 	moving *moving
 	// warned holds where each item's warning is in rec.warnings.
 	warned map[string]int
+	// fl, where the file system is a Spreader, is the small files the
+	// operation has going at once.
+	fl *flight
 }
 
 // runJob runs j, stopping at the first error, and returns what it did.
 func runJob(ctx context.Context, j job, e env) (record, error) {
 	r := &runner{ctx: ctx, env: e, rec: record{kind: j.kind}}
+	switch j.kind {
+	case OpCopy, OpMove, OpDelete, OpZip, OpExtract:
+		r.spreading()
+	default:
+	}
 	var err error
 	switch j.kind {
 	case OpCopy:
@@ -257,6 +265,7 @@ func runJob(ctx context.Context, j job, e env) (record, error) {
 	case OpExtract:
 		err = r.extractAll(j.srcs[0], j.dest, j.name)
 	}
+	r.stop()
 	r.tell(true)
 	return r.rec, err
 }
@@ -285,6 +294,9 @@ func (r *runner) did(from, to string) { r.rec.steps = append(r.rec.steps, step{f
 // measure counts the items and bytes under path, stopping at the first
 // error. While the operation is counting, it tells how many it has found.
 func (r *runner) measure(path string) (items int, bytes int64, err error) {
+	if r.fl != nil {
+		return r.measureSpread(path)
+	}
 	err = walkTree(r.ctx, r.env.fs, path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return fmt.Errorf("reading %s: %w", p, err)
@@ -372,10 +384,19 @@ func freeName(fsys FS, path string) (string, error) {
 // beside it, or nowhere. merge says dst is a folder src's contents go
 // into, and replace that dst is a file src takes the place of.
 func (r *runner) resolve(src, dst string) (to string, skip, merge, replace bool, err error) {
+	if r.claimed(dst) {
+		// A file on its way goes there: what is there is known once it lands.
+		if err := r.land(); err != nil {
+			return "", false, false, false, err
+		}
+	}
+	if r.free(dst) {
+		return dst, false, false, false, nil
+	}
 	if _, err := r.env.fs.Lstat(dst); errors.Is(err, fs.ErrNotExist) {
 		return dst, false, false, false, nil
 	}
-	sInfo, err := r.env.fs.Lstat(src)
+	sInfo, err := r.lstat(src)
 	if err != nil {
 		return "", false, false, false, err
 	}
@@ -435,6 +456,11 @@ func (r *runner) copyAll(srcs []string, dest string) error {
 		return err
 	}
 	ps := r.env.fs.Paths()
+	if len(srcs) > 1 {
+		if err := r.readTaken(dest); err != nil {
+			return err
+		}
+	}
 	for _, src := range srcs {
 		if err := into(r.env.fs, src, dest); err != nil {
 			return err
@@ -444,7 +470,7 @@ func (r *runner) copyAll(srcs []string, dest string) error {
 		var err error
 		if ps.Same(ps.Dir(src), dest) {
 			// A copy into the folder it is in takes a name of its own.
-			dst, err = freeName(r.env.fs, dst)
+			dst, err = r.freeName(dst)
 		} else {
 			dst, skip, merge, replace, err = r.resolve(src, dst)
 		}
@@ -457,12 +483,12 @@ func (r *runner) copyAll(srcs []string, dest string) error {
 			}
 			continue
 		}
-		if err := r.copyItem(src, dst, merge, replace, true); err != nil {
+		if err := r.copyItem(src, dst, nil, merge, replace, true); err != nil {
 			return err
 		}
 		r.rec.landed = append(r.rec.landed, ps.Base(dst))
 	}
-	return nil
+	return r.land()
 }
 
 // skipped counts what src holds as done.
@@ -478,18 +504,21 @@ func (r *runner) skipped(src string) error {
 	return nil
 }
 
-// copyItem copies src to dst, into the folder there with merge, or in
-// place of the file there with replace. top records dst as made by the
-// operation.
-func (r *runner) copyItem(src, dst string, merge, replace, top bool) error {
+// copyItem copies src, which info describes where it is not nil, to dst,
+// into the folder there with merge, or in place of the file there with
+// replace. top records dst as made by the operation.
+func (r *runner) copyItem(src, dst string, info fs.FileInfo, merge, replace, top bool) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	info, err := r.env.fs.Lstat(src)
-	if err != nil {
-		return fmt.Errorf("reading %s: %w", src, err)
+	if info == nil {
+		var err error
+		if info, err = r.lstat(src); err != nil {
+			return fmt.Errorf("reading %s: %w", src, err)
+		}
 	}
 	r.p.current = src
+	var err error
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
 		err = copyLink(r.env.fs, src, dst, replace)
@@ -498,6 +527,22 @@ func (r *runner) copyItem(src, dst string, merge, replace, top bool) error {
 			return fmt.Errorf("%s cannot go inside itself", r.env.fs.Paths().Base(src))
 		}
 		err = r.copyDir(src, dst, info, merge, top)
+	case info.Mode().IsRegular() && r.fl != nil && info.Size() < smallFile:
+		if err := r.claim(dst); err != nil {
+			return err
+		}
+		var n int64
+		var w Warning
+		return r.fly(func(ctx context.Context) error {
+			var err error
+			n, w, err = sendFile(ctx, r.env.fs, src, dst, info)
+			return err
+		}, func() {
+			r.p.bytes += n
+			r.rec.written++
+			r.warn(w)
+			r.copied(src, dst, merge, replace, top)
+		})
 	case info.Mode().IsRegular():
 		err = r.copyFile(src, dst, info)
 	default:
@@ -506,6 +551,12 @@ func (r *runner) copyItem(src, dst string, merge, replace, top bool) error {
 	if err != nil {
 		return err
 	}
+	r.copied(src, dst, merge, replace, top)
+	return nil
+}
+
+// copied counts src as copied to dst, as copyItem was asked.
+func (r *runner) copied(src, dst string, merge, replace, top bool) {
 	r.p.items++
 	r.tell(false)
 	switch {
@@ -514,7 +565,6 @@ func (r *runner) copyItem(src, dst string, merge, replace, top bool) error {
 	case top && !merge:
 		r.did(src, dst)
 	}
-	return nil
 }
 
 // copyDir copies the folder src to dst, into the folder there with merge.
@@ -529,7 +579,7 @@ func (r *runner) copyDir(src, dst string, info fs.FileInfo, merge, top bool) err
 			r.made = append(r.made, made)
 		}
 	}
-	kids, err := readDirSorted(r.ctx, fsys, src)
+	kids, err := r.readDir(src)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", src, err)
 	}
@@ -537,7 +587,11 @@ func (r *runner) copyDir(src, dst string, info fs.FileInfo, merge, top bool) err
 	for _, k := range kids {
 		s, d := ps.Join(src, k.Name()), ps.Join(dst, k.Name())
 		if !merge {
-			if err := r.copyItem(s, d, false, false, false); err != nil {
+			info, err := k.Info()
+			if err != nil {
+				return fmt.Errorf("reading %s: %w", s, err)
+			}
+			if err := r.copyItem(s, d, info, false, false, false); err != nil {
 				return err
 			}
 			continue
@@ -552,20 +606,24 @@ func (r *runner) copyDir(src, dst string, info fs.FileInfo, merge, top bool) err
 			}
 			continue
 		}
-		if err := r.copyItem(s, to, m, rep, true); err != nil {
+		if err := r.copyItem(s, to, nil, m, rep, true); err != nil {
 			return err
 		}
 	}
 	if st, ok := optional[Stamper](fsys); ok && !merge {
-		w := Warning{Path: dst}
-		if err := stamped(&w, r.narrow(st, dst, info.Mode()), true); err != nil {
-			return fmt.Errorf("setting the mode of %s: %w", dst, err)
-		}
-		w.Private = w.Mode && closedToOthers(info.Mode())
-		if err := stamped(&w, st.Chtimes(dst, info.ModTime()), false); err != nil {
-			return fmt.Errorf("setting the time of %s: %w", dst, err)
-		}
-		r.warn(w)
+		// Once what goes in it has landed, as writing in it changes its time.
+		return r.later(func() error {
+			w := Warning{Path: dst}
+			if err := stamped(&w, r.narrow(st, dst, info.Mode()), true); err != nil {
+				return fmt.Errorf("setting the mode of %s: %w", dst, err)
+			}
+			w.Private = w.Mode && closedToOthers(info.Mode())
+			if err := stamped(&w, st.Chtimes(dst, info.ModTime()), false); err != nil {
+				return fmt.Errorf("setting the time of %s: %w", dst, err)
+			}
+			r.warn(w)
+			return nil
+		})
 	}
 	return nil
 }
@@ -637,33 +695,72 @@ func (r *runner) copyFile(src, dst string, info fs.FileInfo) (err error) {
 // time info gives, where the file system can set them. Where it refuses
 // to, the file goes in place without them, with a warning.
 func (r *runner) writeFile(in io.Reader, src, dst string, info fs.FileInfo) error {
-	fsys := r.env.fs
-	// The part file's name is short, so a dst whose name is near the
-	// longest a name can be fits too.
-	out, part, err := createTemp(fsys, fsys.Paths().Dir(dst), ".files-*.part")
-	if err != nil {
-		return fmt.Errorf("writing %s: %w", dst, err)
-	}
-	fail := func(e error) error {
-		return errors.Join(e, out.Close(), fsys.Remove(part))
-	}
 	// One buffer serves every file: a new one for each costs more than
 	// many a small file takes to copy.
 	if r.buf == nil {
 		r.buf = make([]byte, copyBuffer)
 	}
-	for {
-		if err := r.ctx.Err(); err != nil {
-			return errors.Join(err, out.Close(), fsys.Remove(part))
+	w, err := putFile(r.ctx, r.env.fs, in, src, dst, info, r.buf, func(n int) error {
+		r.p.bytes += int64(n)
+		r.tell(false)
+		return r.pace(n)
+	})
+	if err != nil {
+		return err
+	}
+	r.rec.written++
+	r.warn(w)
+	return nil
+}
+
+// sendFile copies the small file src to dst on fsys, as copyFile does, on
+// a goroutine of its own, and returns the bytes it wrote and what the
+// file system refused to set.
+func sendFile(ctx context.Context, fsys FS, src, dst string, info fs.FileInfo) (n int64, w Warning, err error) {
+	in, err := fsys.Open(src)
+	if err != nil {
+		return 0, Warning{}, fmt.Errorf("reading %s: %w", src, err)
+	}
+	defer func() {
+		if cerr := in.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("reading %s: %w", src, cerr)
 		}
-		n, rerr := in.Read(r.buf)
+	}()
+	// Big enough to read it whole in one go.
+	buf := make([]byte, min(max(info.Size(), 4096), copyBuffer))
+	w, err = putFile(ctx, fsys, in, src, dst, info, buf, func(k int) error {
+		n += int64(k)
+		return nil
+	})
+	return n, w, err
+}
+
+// putFile writes what in reads of src to dst on fsys, through a part file
+// beside dst that it then renames over dst, reading into buf and telling
+// wrote of each piece written. The file takes the mode and the time info
+// gives, where fsys can set them, and the warning says what it refused.
+func putFile(ctx context.Context, fsys FS, in io.Reader, src, dst string, info fs.FileInfo, buf []byte,
+	wrote func(n int) error) (Warning, error) {
+	// The part file's name is short, so a dst whose name is near the
+	// longest a name can be fits too.
+	out, part, err := createTemp(fsys, fsys.Paths().Dir(dst), ".files-*.part")
+	if err != nil {
+		return Warning{}, fmt.Errorf("writing %s: %w", dst, err)
+	}
+	to, end := bigWriter(fsys, out, info.Size())
+	fail := func(e error) (Warning, error) {
+		return Warning{}, errors.Join(e, end(e), out.Close(), fsys.Remove(part))
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return fail(err)
+		}
+		n, rerr := in.Read(buf)
 		if n > 0 {
-			if _, err := out.Write(r.buf[:n]); err != nil {
+			if _, err := to.Write(buf[:n]); err != nil {
 				return fail(fmt.Errorf("writing %s: %w", dst, err))
 			}
-			r.p.bytes += int64(n)
-			r.tell(false)
-			if err := r.pace(n); err != nil {
+			if err := wrote(n); err != nil {
 				return fail(err)
 			}
 		}
@@ -674,27 +771,25 @@ func (r *runner) writeFile(in io.Reader, src, dst string, info fs.FileInfo) erro
 			return fail(fmt.Errorf("reading %s: %w", src, rerr))
 		}
 	}
-	if err := out.Close(); err != nil {
-		return errors.Join(fmt.Errorf("writing %s: %w", dst, err), fsys.Remove(part))
+	if err := errors.Join(end(nil), out.Close()); err != nil {
+		return Warning{}, errors.Join(fmt.Errorf("writing %s: %w", dst, err), fsys.Remove(part))
 	}
 	w := Warning{Path: dst}
 	if st, ok := optional[Stamper](fsys); ok {
 		if err := stamped(&w, st.Chmod(part, info.Mode().Perm()), true); err != nil {
-			return errors.Join(fmt.Errorf("setting the mode of %s: %w", dst, err), fsys.Remove(part))
+			return Warning{}, errors.Join(fmt.Errorf("setting the mode of %s: %w", dst, err), fsys.Remove(part))
 		}
 		w.Private = w.Mode && closedToOthers(info.Mode())
 		if err := stamped(&w, st.Chtimes(part, info.ModTime()), false); err != nil {
-			return errors.Join(fmt.Errorf("setting the time of %s: %w", dst, err), fsys.Remove(part))
+			return Warning{}, errors.Join(fmt.Errorf("setting the time of %s: %w", dst, err), fsys.Remove(part))
 		}
 		// The answer was of the part file, which is about to be dst.
 		w.Err = renamed(w.Err, part, dst)
 	}
 	if err := fsys.Rename(part, dst); err != nil {
-		return errors.Join(fmt.Errorf("writing %s: %w", dst, err), fsys.Remove(part))
+		return Warning{}, errors.Join(fmt.Errorf("writing %s: %w", dst, err), fsys.Remove(part))
 	}
-	r.rec.written++
-	r.warn(w)
-	return nil
+	return w, nil
 }
 
 // moving is the items a move moves in turn, and how they count. One the
@@ -907,12 +1002,18 @@ func (r *runner) moveAcross(src, dst string, replacing bool) error {
 	if err := r.countAcross(src); err != nil {
 		return err
 	}
-	info, err := r.env.fs.Lstat(src)
+	info, err := r.lstat(src)
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", src, err)
 	}
 	written := r.rec.written
-	if err := r.copyItem(src, dst, false, replacing, false); err != nil {
+	err = r.copyItem(src, dst, info, false, replacing, false)
+	if err == nil {
+		err = r.land()
+	}
+	if err != nil {
+		// What is still on its way stops before anything is taken away.
+		r.stop()
 		if replacing || !realDir(info) {
 			return err
 		}
@@ -927,7 +1028,10 @@ func (r *runner) moveAcross(src, dst string, replacing bool) error {
 	}
 	r.p.removing = true
 	defer func() { r.p.removing = false }()
-	return r.removeTree(src, &r.p.removed)
+	if err := r.removeAs(src, realDir(info), &r.p.removed); err != nil {
+		return err
+	}
+	return r.land()
 }
 
 // errTrashless says a file system has no trash.
@@ -1019,7 +1123,7 @@ func (r *runner) deleteAll(srcs []string) error {
 		}
 		r.did(s, "")
 	}
-	return nil
+	return r.land()
 }
 
 // removeTree deletes path and all it holds, the contents first, and
@@ -1028,29 +1132,46 @@ func (r *runner) removeTree(path string, done *int) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	fsys := r.env.fs
-	info, err := fsys.Lstat(path)
+	info, err := r.lstat(path)
 	if err != nil {
-		return fmt.Errorf("deleting %s: %w", fsys.Paths().Show(path), err)
+		return fmt.Errorf("deleting %s: %w", r.env.fs.Paths().Show(path), err)
 	}
-	if realDir(info) {
-		kids, err := readDirSorted(r.ctx, fsys, path)
+	return r.removeAs(path, realDir(info), done)
+}
+
+// removeAs is removeTree for path, a folder where dir is set. A file goes
+// alongside others where the file system is a Spreader, and a folder
+// once what it held has gone.
+func (r *runner) removeAs(path string, dir bool, done *int) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	fsys := r.env.fs
+	show := fsys.Paths().Show(path)
+	if dir {
+		kids, err := r.readDir(path)
 		if err != nil {
-			return fmt.Errorf("reading %s: %w", fsys.Paths().Show(path), err)
+			return fmt.Errorf("reading %s: %w", show, err)
 		}
 		for _, k := range kids {
-			if err := r.removeTree(fsys.Paths().Join(path, k.Name()), done); err != nil {
+			if err := r.removeAs(fsys.Paths().Join(path, k.Name()), k.IsDir(), done); err != nil {
 				return err
 			}
 		}
+		if err := r.land(); err != nil {
+			return err
+		}
 	}
 	r.p.current = path
-	if err := fsys.Remove(path); err != nil {
-		return fmt.Errorf("deleting %s: %w", fsys.Paths().Show(path), err)
-	}
-	*done++
-	r.tell(false)
-	return nil
+	return r.fly(func(context.Context) error {
+		if err := fsys.Remove(path); err != nil {
+			return fmt.Errorf("deleting %s: %w", show, err)
+		}
+		return nil
+	}, func() {
+		*done++
+		r.tell(false)
+	})
 }
 
 // checkName says what is wrong with name as the name of an item in paths

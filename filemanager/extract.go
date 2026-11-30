@@ -3,8 +3,10 @@ package filemanager
 import (
 	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"compress/bzip2"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -105,6 +107,10 @@ func (r *runner) extractAll(src, dest, name string) error {
 	} else {
 		err = x.tar(in, info.Size(), ext)
 	}
+	if err == nil {
+		// The links come once every file is in place.
+		err = r.land()
+	}
 	if err != nil {
 		return err
 	}
@@ -124,6 +130,8 @@ type extractor struct {
 	links []archiveLink
 	// pw gives the password of a zip a password protects.
 	pw *passwords
+	// dirs holds the folders known to be there, made or found.
+	dirs map[string]bool
 }
 
 // archiveLink is a link in an archive: a symbolic one at path pointing
@@ -220,11 +228,11 @@ func (x *extractor) zipFile(f *zip.File, mode fs.FileMode) error {
 		if err != nil {
 			return err
 		}
-		bytes := x.r.p.bytes
-		err = errors.Join(x.file(f.Name, rc, mode, f.Modified, true), rc.Close())
+		before := x.r.p.bytes
+		err = errors.Join(x.file(f.Name, rc, int64(f.UncompressedSize64), mode, f.Modified, true), rc.Close())
 		if x.retry(f, err) {
 			// What came out goes, and does not count.
-			x.r.p.bytes = bytes
+			x.r.p.bytes = before
 			if p, ierr := x.inside(f.Name); ierr == nil {
 				_ = x.r.env.fs.Remove(p)
 			}
@@ -316,7 +324,7 @@ func (x *extractor) tar(in io.Reader, size int64, ext string) error {
 		case tar.TypeDir:
 			err = x.folder(h.Name)
 		case tar.TypeReg:
-			err = x.file(h.Name, tr, fs.FileMode(h.Mode).Perm(), h.ModTime, false)
+			err = x.file(h.Name, tr, h.Size, fs.FileMode(h.Mode).Perm(), h.ModTime, false)
 		case tar.TypeSymlink:
 			x.links = append(x.links, archiveLink{path: h.Name, target: h.Linkname})
 		case tar.TypeLink:
@@ -360,52 +368,109 @@ func (x *extractor) folder(name string) error {
 	if err != nil {
 		return err
 	}
+	return x.mkdirAll(p)
+}
+
+// mkdirAll makes the folder p and those it is in, once.
+func (x *extractor) mkdirAll(p string) error {
+	if x.dirs[p] {
+		return nil
+	}
 	if err := mkdirAll(x.r.env.fs, p, 0o777); err != nil {
 		return fmt.Errorf("writing %s: %w", x.r.env.fs.Paths().Show(p), err)
 	}
+	if x.dirs == nil {
+		x.dirs = map[string]bool{}
+	}
+	x.dirs[p] = true
 	return nil
 }
 
-// file writes the file called name in the archive from in, with its
-// mode and time, counting its bytes as it goes when count is set.
-func (x *extractor) file(name string, in io.Reader, mode fs.FileMode, mod time.Time, count bool) error {
+// file writes the file called name in the archive, of size bytes or -1
+// where that is not known, from in, with its mode and time, counting its
+// bytes as it goes when count is set. A small one is read whole and
+// written alongside others where the file system is a Spreader.
+func (x *extractor) file(name string, in io.Reader, size int64, mode fs.FileMode, mod time.Time, count bool) error {
 	fsys := x.r.env.fs
 	ps := fsys.Paths()
 	p, err := x.inside(name)
 	if err != nil {
 		return err
 	}
-	if merr := mkdirAll(fsys, ps.Dir(p), 0o777); merr != nil {
-		return fmt.Errorf("writing %s: %w", ps.Show(ps.Dir(p)), merr)
+	if err := x.mkdirAll(ps.Dir(p)); err != nil {
+		return err
 	}
 	x.r.p.current = ps.Base(p)
+	if x.r.fl != nil && size >= 0 && size < smallFile {
+		var b bytes.Buffer
+		if err := x.r.pourAs(&b, in, x.archive, ps.Show(p), count); err != nil {
+			return err
+		}
+		var w Warning
+		return x.r.fly(func(context.Context) error {
+			out, err := fsys.Create(p)
+			if err != nil {
+				return fmt.Errorf("writing %s: %w", ps.Show(p), err)
+			}
+			_, werr := out.Write(b.Bytes())
+			if werr != nil {
+				werr = fmt.Errorf("writing %s: %w", ps.Show(p), werr)
+			}
+			if err := errors.Join(werr, out.Close()); err != nil {
+				return err
+			}
+			w, err = stampExtracted(fsys, p, mode, mod)
+			return err
+		}, func() {
+			x.r.warn(w)
+			x.r.rec.written++
+		})
+	}
 	w, err := fsys.Create(p)
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", ps.Show(p), err)
 	}
-	poured := x.r.pourAs(w, in, x.archive, ps.Show(p), count)
-	if werr := errors.Join(poured, w.Close()); werr != nil {
+	to, end := bigWriter(fsys, w, size)
+	poured := x.r.pourAs(to, in, x.archive, ps.Show(p), count)
+	ended := end(poured)
+	if ended != nil {
+		ended = fmt.Errorf("writing %s: %w", ps.Show(p), ended)
+	}
+	if werr := errors.Join(poured, ended, w.Close()); werr != nil {
 		return werr
 	}
-	if st, ok := optional[Stamper](fsys); ok {
-		if mode == 0 {
-			mode = 0o644
-		}
-		// Refused, the file stays without them, with a warning.
-		w := Warning{Path: p}
-		if err := stamped(&w, st.Chmod(p, mode), true); err != nil {
-			return fmt.Errorf("setting the mode of %s: %w", ps.Show(p), err)
-		}
-		w.Private = w.Mode && closedToOthers(mode)
-		if !mod.IsZero() {
-			if err := stamped(&w, st.Chtimes(p, mod), false); err != nil {
-				return fmt.Errorf("setting the time of %s: %w", ps.Show(p), err)
-			}
-		}
-		x.r.warn(w)
+	warning, err := stampExtracted(fsys, p, mode, mod)
+	if err != nil {
+		return err
 	}
+	x.r.warn(warning)
 	x.r.rec.written++
 	return nil
+}
+
+// stampExtracted gives the file p, extracted from an archive, its mode
+// and time, where fsys can set them, and returns what it refused.
+func stampExtracted(fsys FS, p string, mode fs.FileMode, mod time.Time) (Warning, error) {
+	ps := fsys.Paths()
+	// Refused, the file stays without them, with a warning.
+	w := Warning{Path: p}
+	st, ok := optional[Stamper](fsys)
+	if !ok {
+		return w, nil
+	}
+	if mode == 0 {
+		mode = 0o644
+	}
+	if err := stamped(&w, st.Chmod(p, mode), true); err != nil {
+		return w, fmt.Errorf("setting the mode of %s: %w", ps.Show(p), err)
+	}
+	w.Private = w.Mode && closedToOthers(mode)
+	if !mod.IsZero() {
+		if err := stamped(&w, st.Chtimes(p, mod), false); err != nil {
+			return w, fmt.Errorf("setting the time of %s: %w", ps.Show(p), err)
+		}
+	}
+	return w, nil
 }
 
 // makeLinks makes the links the archive holds, now that all else is
@@ -419,8 +484,8 @@ func (x *extractor) makeLinks() error {
 		if err != nil {
 			return err
 		}
-		if merr := mkdirAll(fsys, ps.Dir(p), 0o777); merr != nil {
-			return fmt.Errorf("writing %s: %w", ps.Show(ps.Dir(p)), merr)
+		if err := x.mkdirAll(ps.Dir(p)); err != nil {
+			return err
 		}
 		if !l.hard {
 			if ln, ok := optional[Linker](fsys); ok {

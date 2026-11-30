@@ -65,8 +65,9 @@ func ZipFiles(ctx context.Context, from FS, paths []string, to FS, into, name, p
 	if p != nil {
 		e.report = func(pr progress) { p.Report(pr.bytes, pr.bytesTotal, pr.items, pr.itemsTotal, pr.current) }
 	}
-	r := &runner{ctx: ctx, env: e, rec: record{kind: OpZip}}
+	r := (&runner{ctx: ctx, env: e, rec: record{kind: OpZip}}).spreading()
 	err := r.zipAll(paths, into, name, password)
+	r.stop()
 	r.tell(true)
 	return err
 }
@@ -102,17 +103,18 @@ func (r *runner) zipAll(srcs []string, dest, name, password string) error {
 	if to.ID() == from.ID() {
 		skip = part
 	}
+	zout, end := bigWriter(to, out, -1)
 	// Each item is protected with the password, where it is not empty.
-	zw := zipcrypt.NewWriter(zip.NewWriter(out), password)
+	zw := zipcrypt.NewWriter(zip.NewWriter(zout), password)
 	for _, src := range srcs {
 		if err := r.zipTree(zw, src, skip); err != nil {
-			return errors.Join(err, zw.Close(), out.Close(), to.Remove(part))
+			return errors.Join(err, zw.Close(), end(err), out.Close(), to.Remove(part))
 		}
 	}
 	if err := zw.Close(); err != nil {
-		return errors.Join(fmt.Errorf("writing %s: %w", tps.Show(path), err), out.Close(), to.Remove(part))
+		return errors.Join(fmt.Errorf("writing %s: %w", tps.Show(path), err), end(err), out.Close(), to.Remove(part))
 	}
-	if err := out.Close(); err != nil {
+	if err := errors.Join(end(nil), out.Close()); err != nil {
 		return errors.Join(fmt.Errorf("writing %s: %w", tps.Show(path), err), to.Remove(part))
 	}
 	// Made meanwhile, it is not written over.
@@ -130,6 +132,9 @@ func (r *runner) zipAll(srcs []string, dest, name, password string) error {
 // zipTree writes the item at src, and all it holds, into zw, under its
 // own name, leaving out the file at skip.
 func (r *runner) zipTree(zw *zipcrypt.Writer, src, skip string) error {
+	if r.fl != nil {
+		return r.zipTreeAhead(zw, src, skip)
+	}
 	fsys := r.env.fs
 	ps := fsys.Paths()
 	top := ps.Dir(src)
@@ -155,7 +160,7 @@ func (r *runner) zipTree(zw *zipcrypt.Writer, src, skip string) error {
 			return fmt.Errorf("reading %s: %w", ps.Show(p), err)
 		}
 		r.p.current = p
-		if err := r.zipItem(zw, p, rel, info); err != nil {
+		if err := r.zipItem(zw, p, rel, info, nil); err != nil {
 			return err
 		}
 		r.p.items++
@@ -164,8 +169,9 @@ func (r *runner) zipTree(zw *zipcrypt.Writer, src, skip string) error {
 	})
 }
 
-// zipItem writes the item at p, found as info, into zw as rel.
-func (r *runner) zipItem(zw *zipcrypt.Writer, p, rel string, info fs.FileInfo) error {
+// zipItem writes the item at p, found as info, into zw as rel, a file's
+// contents from body where it is not nil.
+func (r *runner) zipItem(zw *zipcrypt.Writer, p, rel string, info fs.FileInfo, body io.Reader) error {
 	fsys := r.env.fs
 	ps := fsys.Paths()
 	h, err := zip.FileInfoHeader(info)
@@ -203,6 +209,9 @@ func (r *runner) zipItem(zw *zipcrypt.Writer, p, rel string, info fs.FileInfo) e
 	w, err := zw.Create(h)
 	if err != nil {
 		return err
+	}
+	if body != nil {
+		return r.pour(w, body, p)
 	}
 	in, err := fsys.Open(p)
 	if err != nil {
