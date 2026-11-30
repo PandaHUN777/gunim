@@ -190,7 +190,7 @@ func TestACopyReadsEveryFileIntoOneBuffer(t *testing.T) {
 	r := &runner{ctx: context.Background(), env: testEnv(root, answer{}, nil)}
 	var first *byte
 	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
-		if err := r.copyItem(at(root, "src/"+name), at(root, "dst/"+name), false, false, true); err != nil {
+		if err := r.copyItem(at(root, "src/"+name), at(root, "dst/"+name), nil, false, false, true); err != nil {
 			t.Fatal(err)
 		}
 		if first == nil {

@@ -248,7 +248,7 @@ func TestACopyStaysOutOfTheFolderItMakes(t *testing.T) {
 	r := &runner{ctx: context.Background(), env: testEnv(root, answer{}, nil)}
 	// Past the check of into, as a mount of one folder in another would
 	// get.
-	err := r.copyItem(at(root, "d"), at(root, "d/in/d"), false, false, true)
+	err := r.copyItem(at(root, "d"), at(root, "d/in/d"), nil, false, false, true)
 	if err == nil || !strings.Contains(err.Error(), "inside itself") {
 		t.Fatalf("err = %v, want one about going inside itself", err)
 	}

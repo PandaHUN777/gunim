@@ -166,8 +166,9 @@ func (a *app) startUploadInto(into string, streams []*input.Stream) {
 	ask := func(ctx context.Context, c clash) (answer, error) { return a.askClash(ctx, id, c) }
 	e := env{fs: a.fs, ask: ask, pause: r.pause, report: func(p progress) { a.post(func() { a.progressed(id, p) }) }}
 	a.ops.wg.Go(func() {
-		run := &runner{ctx: ctx, env: e, rec: record{kind: OpCopy}}
+		run := (&runner{ctx: ctx, env: e, rec: record{kind: OpCopy}}).spreading()
 		landed, folders, bad, err := run.uploadAll(streams, into)
+		run.stop()
 		run.tell(true)
 		stopped := ctx.Err() != nil
 		a.post(func() { a.uploadEnded(id, into, what, landed, folders, bad, err, stopped) })
@@ -230,39 +231,78 @@ func (r *runner) uploadAll(streams []*input.Stream, dest string) (landed, folder
 		}
 	}
 	ps := r.env.fs.Paths()
+	if len(streams) > 1 {
+		if err := r.readTaken(dest); err != nil {
+			return landed, folders, badNames, err
+		}
+	}
+	put := func(to string) {
+		landed = append(landed, to)
+		r.p.items++
+		r.tell(false)
+	}
 	for _, s := range streams {
 		if err := r.ctx.Err(); err != nil {
 			return landed, folders, badNames, err
 		}
 		var to string
+		var sent bool
 		if nerr := checkName(ps, s.Name); nerr != nil {
 			badNames = append(badNames, s.Name+" ("+nerr.Error()+")")
 		} else {
-			to, err = r.uploadOne(s, dest)
+			to, sent, err = r.uploadOne(s, dest, put)
 		}
+		_ = s.Close()
 		switch {
 		case errors.Is(err, input.ErrFolder):
 			folders, err = append(folders, s.Name), nil
 		case err != nil:
 			return landed, folders, badNames, err
+		case sent:
+			// Counted once it lands.
+			continue
 		case to != "":
 			landed = append(landed, to)
 		}
-		_ = s.Close()
 		r.p.items++
 		r.tell(false)
 	}
-	return landed, folders, badNames, nil
+	return landed, folders, badNames, r.land()
 }
 
 // uploadOne writes s into the folder dest, and returns where it went, or
 // "" where the user skipped it. Its first bytes are read before anything
 // is asked or made, so a folder dropped is found to be one first, and
-// fails with input.ErrFolder.
-func (r *runner) uploadOne(s *input.Stream, dest string) (string, error) {
+// fails with input.ErrFolder. A file whole in those first bytes is sent
+// alongside others where the file system is a Spreader: sent says so,
+// and put hears where it went once it lands.
+func (r *runner) uploadOne(s *input.Stream, dest string, put func(to string)) (to string, sent bool, err error) {
+	to, from, whole, replace, err := r.uploadStart(s, dest)
+	if err != nil || to == "" {
+		return to, false, err
+	}
+	if whole != nil && r.fl != nil {
+		if err := r.claim(to); err != nil {
+			return "", false, err
+		}
+		err := r.fly(func(context.Context) error {
+			return r.uploadWrite(bytes.NewReader(whole), s.Name, dest, to, replace, false)
+		}, func() {
+			r.p.bytes += int64(len(whole))
+			put(to)
+		})
+		return to, true, err
+	}
+	return to, false, r.uploadWrite(from, s.Name, dest, to, replace, true)
+}
+
+// uploadStart reads the first bytes of s, and works out where in the folder
+// dest it goes, asking about a clash: "" where the user skipped it. whole
+// holds all of it, where that is all there was.
+func (r *runner) uploadStart(s *input.Stream, dest string) (to string, from io.Reader, whole []byte, replace bool, err error) {
 	fsys := r.env.fs
 	ps := fsys.Paths()
-	to := ps.Join(dest, s.Name)
+	to = ps.Join(dest, s.Name)
 	r.p.current = to
 	r.tell(false)
 	first := make([]byte, 64<<10)
@@ -270,56 +310,82 @@ func (r *runner) uploadOne(s *input.Stream, dest string) (string, error) {
 	switch {
 	case errors.Is(rerr, io.EOF), errors.Is(rerr, io.ErrUnexpectedEOF):
 		// All of it is in hand.
+		whole = first[:n]
 	case errors.Is(rerr, input.ErrFolder):
-		return "", input.ErrFolder
+		return "", nil, nil, false, input.ErrFolder
 	case rerr != nil:
-		return "", fmt.Errorf("reading %s: %w", s.Name, rerr)
+		return "", nil, nil, false, fmt.Errorf("reading %s: %w", s.Name, rerr)
 	}
-	from := io.MultiReader(bytes.NewReader(first[:n]), s)
+	from = io.MultiReader(bytes.NewReader(first[:n]), s)
 	if rerr != nil {
 		from = bytes.NewReader(first[:n])
 	}
-	replace := false
+	if r.claimed(to) {
+		// A file on its way goes there: what is there is known once it lands.
+		if err := r.land(); err != nil {
+			return "", nil, nil, false, err
+		}
+	}
+	if r.free(to) {
+		return to, from, whole, false, nil
+	}
 	if old, err := fsys.Lstat(to); err == nil {
 		ans, err := r.decide(clash{dst: to, sameKind: !old.IsDir(), from: ItemFacts(max(s.Size, 0), false, time.Time{})})
 		if err != nil {
-			return "", err
+			return "", nil, nil, false, err
 		}
 		switch ans.choice {
 		case choiceSkip:
-			return "", nil
+			return "", nil, nil, false, nil
 		case choiceKeepBoth:
-			if to, err = freeName(fsys, to); err != nil {
-				return "", err
+			if to, err = r.freeName(to); err != nil {
+				return "", nil, nil, false, err
 			}
 		default:
 			replace = true
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("writing %s: %w", ps.Show(to), err)
+		return "", nil, nil, false, fmt.Errorf("writing %s: %w", ps.Show(to), err)
 	}
+	return to, from, whole, replace, nil
+}
+
+// uploadWrite writes what from reads of the file called name to to, in
+// the folder dest, through a part file, counting the bytes where count is
+// set.
+func (r *runner) uploadWrite(from io.Reader, name, dest, to string, replace, count bool) error {
+	fsys := r.env.fs
+	ps := fsys.Paths()
 	out, part, err := createTemp(fsys, dest, ".files-*.part")
 	if err != nil {
-		return "", fmt.Errorf("writing %s: %w", ps.Show(to), err)
+		return fmt.Errorf("writing %s: %w", ps.Show(to), err)
 	}
 	// What failed takes its part file with it, where the file system
 	// still answers.
-	if err := r.pourAs(out, from, s.Name, ps.Show(to), true); err != nil {
-		return "", errors.Join(err, out.Close(), fsys.Remove(part))
+	if count {
+		err = r.pourAs(out, from, name, ps.Show(to), true)
+	} else {
+		_, err = io.Copy(out, from)
+		if err != nil {
+			err = fmt.Errorf("writing %s: %w", ps.Show(to), err)
+		}
+	}
+	if err != nil {
+		return errors.Join(err, out.Close(), fsys.Remove(part))
 	}
 	if err := out.Close(); err != nil {
-		return "", errors.Join(fmt.Errorf("writing %s: %w", ps.Show(to), err), fsys.Remove(part))
+		return errors.Join(fmt.Errorf("writing %s: %w", ps.Show(to), err), fsys.Remove(part))
 	}
 	if !replace {
 		// Made meanwhile, it is not written over.
 		if _, err := fsys.Lstat(to); err == nil {
-			return "", errors.Join(fmt.Errorf("%s already exists", ps.Show(to)), fsys.Remove(part))
+			return errors.Join(fmt.Errorf("%s already exists", ps.Show(to)), fsys.Remove(part))
 		}
 	}
 	if err := fsys.Rename(part, to); err != nil {
-		return "", errors.Join(fmt.Errorf("writing %s: %w", ps.Show(to), err), fsys.Remove(part))
+		return errors.Join(fmt.Errorf("writing %s: %w", ps.Show(to), err), fsys.Remove(part))
 	}
-	return to, nil
+	return nil
 }
 
 // decide asks the user about a clash, unless an answer for all of them
@@ -384,8 +450,9 @@ func (a *app) startDownload(f driver.SavedFile, paths []string, one bool) {
 	e := env{fs: a.fs, pause: r.pause, report: func(p progress) { a.post(func() { a.progressed(id, p) }) }}
 	held := driver.HeldInMemory(f)
 	a.ops.wg.Go(func() {
-		run := &runner{ctx: ctx, env: e, rec: record{kind: OpCopy}}
+		run := (&runner{ctx: ctx, env: e, rec: record{kind: OpCopy}}).spreading()
 		err := run.downloadTo(f, paths, one, held)
+		run.stop()
 		run.tell(true)
 		stopped := ctx.Err() != nil
 		a.post(func() { a.downloadEnded(id, f.Name(), err, stopped) })
