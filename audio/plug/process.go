@@ -55,6 +55,51 @@ type Processor interface {
 	Reset()
 }
 
+// Parted is a processor whose block splits into parts that may run at
+// the same time, on different threads, so a host with cores to spare
+// makes the block sooner. A synth of several engines, each playing its
+// own notes, is one: its engines are its parts.
+//
+// A block runs as Begin, then the parts, then End. A host that has
+// threads to spare runs the parts side by side, each on any thread, and
+// End once every part has finished; any other host calls Process, which
+// does the same work on one thread, as RunParts does it. The sound is
+// the same, bit for bit, either way.
+//
+// Begin, Part and End follow Process's rules: they must not allocate,
+// lock or wait.
+type Parted interface {
+	Processor
+	// Parts is how many parts a block has, at least 1. It is fixed once
+	// the processor is made, and safe to read from any goroutine, as a
+	// host reads it to plan its blocks.
+	Parts() int
+	// Begin starts block b: the work that comes before every part, as
+	// reading the block's events and handing each part its share.
+	Begin(b *Block)
+	// Part runs part i of block b, from 0, after Begin. The parts of a
+	// block may run at the same time: part i touches only its own state,
+	// and reads b without changing it.
+	Part(i int, b *Block)
+	// End finishes block b, after every part: it writes b's outputs, as
+	// Process does.
+	End(b *Block)
+}
+
+// RunParts runs block b through p on the calling thread: Begin, each
+// part in order, then End. A Parted processor's Process can be just
+// that, so it does the same work as a host running its parts apart.
+// As it calls them through the interface, b escapes to the heap: a
+// processor whose callers keep their block on the stack writes the
+// three steps out on its own type instead.
+func RunParts(p Parted, b *Block) {
+	p.Begin(b)
+	for i := range p.Parts() {
+		p.Part(i, b)
+	}
+	p.End(b)
+}
+
 // Reporter is a processor that reports values as it plays, its
 // ReadOnly parameters, as a limiter reports how far it turns the sound
 // down. Report runs on the window's goroutine as the processor runs on
