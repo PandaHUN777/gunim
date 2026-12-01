@@ -329,3 +329,25 @@ func TestAPartWinMMNeverHandsBackTimesOut(t *testing.T) {
 		t.Errorf("handed back, got held %v, %v; want not held, ErrSysexTimeout", held, err)
 	}
 }
+
+func TestAStuckHeaderIsResetBeforeTheDeviceCloses(t *testing.T) {
+	s := outSys{hdr: new(midiHdr), stuck: []byte{0xF0, 0xF7}}
+	grace := []time.Duration{sysexGrace, sysexGrace}
+
+	// Not handed back: it stays stuck, kept in abandoned since it timed out.
+	c := useFakeClock(t, nil)
+	s.unstick()
+	if s.stuck == nil || !slices.Equal(c.waits, grace) {
+		t.Errorf("stuck %v after waits %v; want still stuck after %v", s.stuck, c.waits, grace)
+	}
+
+	// Handed back after the reset: it is unprepared.
+	useFakeClock(t, func(time.Duration) <-chan time.Time {
+		s.hdr.flags = mhdrDone
+		return nil
+	})
+	s.unstick()
+	if s.stuck != nil {
+		t.Error("a header handed back after the reset is still stuck")
+	}
+}

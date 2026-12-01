@@ -444,17 +444,13 @@ func (s *outSys) close(*Out) error {
 		_ = windows.SetEvent(s.wake)
 		<-s.done
 		s.sched.clear()
-		if s.h != 0 && s.stuck != nil {
-			// A header WinMM still holds keeps the device from closing: reset it at once.
-			now, reset := context.WithCancel(context.Background())
-			reset()
-			if held, _ := s.waitDone(now, 0); !held {
-				call(procMidiOutUnprepareHdr, s.h, uintptr(unsafe.Pointer(s.hdr)), unsafe.Sizeof(*s.hdr))
-			}
-		}
+		// A sysex Send sends on its caller's goroutine holds s.mu until it has left.
+		s.mu.Lock()
 		if s.h != 0 {
+			s.unstick()
 			err = mm("midiOutClose", call(procMidiOutClose, s.h))
 		}
+		s.mu.Unlock()
 		_ = windows.CloseHandle(s.timer)
 		_ = windows.CloseHandle(s.wake)
 		if s.period {
@@ -462,6 +458,20 @@ func (s *outSys) close(*Out) error {
 		}
 	})
 	return err
+}
+
+// unstick resets the device at once where WinMM still holds a sysex's header, which keeps the device from
+// closing, and unprepares the header where WinMM hands it back. It is called with s.mu held.
+func (s *outSys) unstick() {
+	if s.stuck == nil {
+		return
+	}
+	now, reset := context.WithCancel(context.Background())
+	reset()
+	if held, _ := s.waitDone(now, 0); !held {
+		call(procMidiOutUnprepareHdr, s.h, uintptr(unsafe.Pointer(s.hdr)), unsafe.Sizeof(*s.hdr))
+		s.stuck = nil
+	}
 }
 
 func (s *outSys) gone(o *Out) { _ = s.close(o) }
