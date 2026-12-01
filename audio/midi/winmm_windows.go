@@ -3,6 +3,8 @@
 package midi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -32,6 +34,7 @@ var (
 	procMidiOutLongMsg        = winmm.NewProc("midiOutLongMsg")
 	procMidiOutPrepareHeader  = winmm.NewProc("midiOutPrepareHeader")
 	procMidiOutUnprepareHdr   = winmm.NewProc("midiOutUnprepareHeader")
+	procMidiOutReset          = winmm.NewProc("midiOutReset")
 	procMidiInGetNumDevs      = winmm.NewProc("midiInGetNumDevs")
 	procMidiInGetDevCapsW     = winmm.NewProc("midiInGetDevCapsW")
 	procMidiInOpen            = winmm.NewProc("midiInOpen")
@@ -216,6 +219,8 @@ type outSys struct {
 
 	// write sends a message at once: writeDevice, or a test's own.
 	write func(Message) error
+	// part sends one part of a sysex and waits until it has left: writePart, or a test's own.
+	part func(context.Context, []byte) error
 
 	mu    sync.Mutex // held over each message out
 	hdr   midiHdr
@@ -231,6 +236,7 @@ func (s *outSys) open(o *Out) error {
 		call(procMidiOutClose, s.h)
 		return err
 	}
+	s.part = s.writePart
 	return nil
 }
 
@@ -271,6 +277,8 @@ func (s *outSys) run(o *Out) {
 	defer runtime.UnlockOSThread()
 	handles := []windows.Handle{s.wake, s.timer}
 	for !s.quit.Load() {
+		// Messages due wait while SendSysex runs.
+		o.sysex.gate.RLock()
 		for {
 			m, ok := s.sched.due(sinceEpoch(time.Now()))
 			if !ok {
@@ -278,11 +286,13 @@ func (s *outSys) run(o *Out) {
 			}
 			if err := s.write(m); err != nil {
 				if e, ok := err.(*mmError); ok && e.gone() { //nolint:errorlint // write returns it bare
+					o.sysex.gate.RUnlock()
 					go o.gone()
 					return
 				}
 			}
 		}
+		o.sysex.gate.RUnlock()
 		if at, ok := s.sched.next(); ok {
 			d := at - sinceEpoch(time.Now())
 			if d <= 0 {
@@ -330,18 +340,48 @@ func (s *outSys) writeDevice(m Message) error {
 		return nil
 	}
 	s.sysex = m.AppendTo(s.sysex[:0])
-	s.hdr = midiHdr{data: &s.sysex[0], bufferLength: uint32(len(s.sysex))}
+	return s.long(context.Background(), s.sysex)
+}
+
+// sendSysex sends b in parts through s.part, each sent before the next goes.
+func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
+	err := sendParts(ctx, b, opt, s.part)
+	var e *mmError
+	if errors.As(err, &e) && e.gone() {
+		go o.gone()
+		return ErrGone
+	}
+	return err
+}
+
+// writePart sends b, one part of a sysex, and waits until it has left.
+func (s *outSys) writePart(ctx context.Context, b []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.long(ctx, b)
+}
+
+// long sends b with midiOutLongMsg, held by s.mu, and waits until WinMM marks it done. Once ctx is done it
+// resets the device, which hands the header back.
+func (s *outSys) long(ctx context.Context, b []byte) error {
+	s.hdr = midiHdr{data: &b[0], bufferLength: uint32(len(b))}
 	hdr, size := uintptr(unsafe.Pointer(&s.hdr)), unsafe.Sizeof(s.hdr)
 	if err := mm("midiOutPrepareHeader", call(procMidiOutPrepareHeader, s.h, hdr, size)); err != nil {
 		return err
 	}
 	err := mm("midiOutLongMsg", call(procMidiOutLongMsg, s.h, hdr, size))
 	if err == nil {
+		reset := false
 		for atomic.LoadUint32(&s.hdr.flags)&mhdrDone == 0 {
+			if !reset && ctx.Err() != nil {
+				call(procMidiOutReset, s.h)
+				reset, err = true, ctx.Err()
+			}
 			time.Sleep(time.Millisecond)
 		}
 	}
 	call(procMidiOutUnprepareHdr, s.h, hdr, size)
+	runtime.KeepAlive(b)
 	return err
 }
 

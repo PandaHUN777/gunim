@@ -4,6 +4,7 @@ package midi
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -523,5 +524,44 @@ func TestAPortIsNamedWithoutItsPadding(t *testing.T) {
 		if got := portName(c.client, c.port); got != c.want {
 			t.Errorf("client %q, port %q is called %q, want %q", c.client, c.port, got, c.want)
 		}
+	}
+}
+
+func TestSendSysexComesBackWholeAndHoldsItsOwnPortAlone(t *testing.T) {
+	f, got := collect(100)
+	o := loop(t, f)
+	other := &Out{name: "loop", addr: o.addr}
+	if err := other.sys.open(other); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	data := make([]byte, 1000)
+	for i := range data {
+		data[i] = byte(i % 128)
+	}
+	var progress []int
+	err := o.SendSysex(context.Background(), data, SysexOptions{Part: 300, Progress: func(sent, _ int) {
+		progress = append(progress, sent)
+		if err := o.Send(time.Time{}, Clock()); !errors.Is(err, ErrBusy) {
+			t.Errorf("Send on the port mid-sysex says %v, want ErrBusy", err)
+		}
+		if err := other.Send(time.Time{}, Clock()); err != nil {
+			t.Errorf("another Out's Send mid-sysex says %v", err)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(progress, []int{300, 600, 900, 1002}) {
+		t.Errorf("progress %v, want 300, 600, 900, 1002", progress)
+	}
+	var sysex []Message
+	for range 4 + 1 {
+		if a := next(t, got, time.Second); a.Kind() == KindSysex {
+			sysex = append(sysex, a.Message)
+		}
+	}
+	if len(sysex) != 1 || !bytes.Equal(sysex[0].Sysex, data) {
+		t.Errorf("got %d sysex, want the one sent, whole", len(sysex))
 	}
 }

@@ -3,6 +3,7 @@
 package midi
 
 import (
+	"context"
 	"fmt"
 	"math/bits"
 	"runtime"
@@ -55,6 +56,7 @@ var (
 	midiObjectGetString    func(obj uint32, prop uintptr, out *uintptr) int32
 	midiObjectGetInteger   func(obj uint32, prop uintptr, out *int32) int32
 	midiFlushOutput        func(dest uint32) int32
+	midiSendSysex          func(req unsafe.Pointer) int32
 	cfStringCreate         func(alloc uintptr, s string, encoding uint32) uintptr
 	cfStringGetCString     func(s uintptr, buf *byte, size int, encoding uint32) bool
 	cfRelease              func(ref uintptr)
@@ -75,6 +77,8 @@ var (
 	// readProc and notifyProc are the callbacks CoreMIDI calls, made
 	// once: purego keeps a callback for good.
 	readProc, notifyProc uintptr
+	// sysexDoneProc is every MIDISysexSendRequest's completionProc.
+	sysexDoneProc uintptr
 )
 
 type timebase struct{ numer, denom uint32 }
@@ -114,6 +118,7 @@ func load() error {
 		purego.RegisterLibFunc(&midiObjectGetString, cm, "MIDIObjectGetStringProperty")
 		purego.RegisterLibFunc(&midiObjectGetInteger, cm, "MIDIObjectGetIntegerProperty")
 		purego.RegisterLibFunc(&midiFlushOutput, cm, "MIDIFlushOutput")
+		purego.RegisterLibFunc(&midiSendSysex, cm, "MIDISendSysex")
 		purego.RegisterLibFunc(&cfStringCreate, cf, "CFStringCreateWithCString")
 		purego.RegisterLibFunc(&cfStringGetCString, cf, "CFStringGetCString")
 		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
@@ -155,6 +160,7 @@ func load() error {
 		clock.host, clock.at = h0+(h1-h0)/2, now
 		readProc = purego.NewCallback(read)
 		notifyProc = purego.NewCallback(notify)
+		sysexDoneProc = purego.NewCallback(sysexDone)
 	})
 	return loadErr
 }
@@ -421,6 +427,87 @@ func (s *outSys) write(b []byte, ts uint64, data []byte) int32 {
 	s.args = [3]uintptr{uintptr(s.port), uintptr(s.dest), uintptr(unsafe.Pointer(&b[0]))}
 	r, _, _ := purego.SyscallN(midiSend, s.args[:]...)
 	return int32(r)
+}
+
+// sysexRequest is MIDISysexSendRequest.
+type sysexRequest struct {
+	dest        uint32
+	data        *byte
+	bytesToSend uint32 // what is left to send, which CoreMIDI counts down
+	complete    bool   // set by CoreMIDI at the end, or by the client to stop
+	reserved    [4]byte
+	completion  uintptr
+	refCon      uintptr
+}
+
+// A sysexSend is a request CoreMIDI holds, with its data, kept in sysexSends until it completes.
+type sysexSend struct {
+	req  sysexRequest
+	data []byte
+	done chan struct{}
+}
+
+var (
+	sysexSends sync.Map // by refCon
+	sysexNext  atomic.Uintptr
+)
+
+// progressEvery is how often SendSysex reads how far a request has got.
+const progressEvery = 20 * time.Millisecond
+
+// sysexDone is the completionProc: it wakes the SendSysex waiting on the request.
+func sysexDone(req uintptr) {
+	r := (*sysexRequest)(unsafe.Pointer(req))
+	v, _ := sysexSends.LoadAndDelete(r.refCon)
+	if q, ok := v.(*sysexSend); ok {
+		close(q.done)
+	}
+}
+
+// sendSysex sends b as one MIDISendSysex request, which CoreMIDI paces itself. It reports progress from the
+// request's bytesToSend, and ends on its completionProc. Once ctx is done it sets the request's complete, which
+// stops it.
+func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
+	q := &sysexSend{data: b, done: make(chan struct{})}
+	key := sysexNext.Add(1)
+	q.req = sysexRequest{
+		dest: s.dest, data: &b[0], bytesToSend: uint32(len(b)),
+		completion: sysexDoneProc, refCon: key,
+	}
+	sysexSends.Store(key, q)
+	if st := midiSendSysex(unsafe.Pointer(&q.req)); st != noErr {
+		sysexSends.Delete(key)
+		if goneStatus(st) {
+			go o.gone()
+			return ErrGone
+		}
+		return osErr("MIDISendSysex", st)
+	}
+	tick := time.NewTicker(progressEvery)
+	defer tick.Stop()
+	stop := ctx.Done()
+	last := 0
+	for {
+		select {
+		case <-q.done:
+			runtime.KeepAlive(q)
+			if stop == nil {
+				return ctx.Err()
+			}
+			if last < len(b) {
+				opt.Progress(len(b), len(b))
+			}
+			return nil
+		case <-stop:
+			q.req.complete = true
+			stop = nil
+		case <-tick.C:
+			if sent := len(b) - int(atomic.LoadUint32(&q.req.bytesToSend)); sent-last >= opt.Part && sent < len(b) {
+				last = sent
+				opt.Progress(sent, len(b))
+			}
+		}
+	}
 }
 
 func (s *outSys) cancel(*Out) error {
