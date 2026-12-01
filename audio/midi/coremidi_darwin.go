@@ -514,6 +514,8 @@ func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptio
 			stop = nil
 			overdue = sysexAfter(sysexGrace)
 		case <-overdue:
+			// Stopped, so a slow CoreMIDI sends nothing more of it after the gate opens.
+			req.complete = true
 			sysexSends.Delete(key)
 			return ErrSysexTimeout
 		case <-tick.C:

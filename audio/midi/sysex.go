@@ -45,21 +45,19 @@ type SysexOptions struct {
 	Gap time.Duration
 	// Progress, where set, is called as parts go out, with the bytes sent so far and the whole message's
 	// length, the 0xF0 and 0xF7 included. It is called on SendSysex's goroutine, with no lock held that
-	// another Out or an In needs. It may call Close, which then returns at once, and SendSysex
-	// closes the Out as it returns.
+	// another Out or an In needs. It must not call Close, which waits for SendSysex to return: to stop,
+	// it cancels SendSysex's ctx.
 	Progress func(sent, total int)
 }
 
 // sysexState is an Out's state while SendSysex runs.
 type sysexState struct {
 	busy atomic.Bool  // a SendSysex runs
-	told atomic.Bool  // Progress runs
 	gate sync.RWMutex // held by SendSysex, and read-held by each Send, Cancel and NotesOff
 
-	mu    sync.Mutex
-	stop  context.CancelFunc // cancels the running SendSysex
-	done  chan struct{}      // closed as it returns
-	after func() error       // the rest of a Close called from Progress, which SendSysex calls as it returns
+	mu   sync.Mutex
+	stop context.CancelFunc // cancels the running SendSysex
+	done chan struct{}      // closed as it returns
 }
 
 // SendSysex sends a system exclusive message of data, as [Sysex] makes, in parts, and returns once it has
@@ -89,33 +87,14 @@ func (o *Out) SendSysex(ctx context.Context, data []byte, opt SysexOptions) erro
 	if opt.Part == 0 {
 		opt.Part = DefaultSysexPart
 	}
-	s := &o.sysex
-	progress := opt.Progress
-	opt.Progress = func(sent, total int) {
-		if progress != nil {
-			s.told.Store(true)
-			defer s.told.Store(false)
-			progress(sent, total)
-		}
+	if opt.Progress == nil {
+		opt.Progress = func(int, int) {}
 	}
+	s := &o.sysex
 	if !s.busy.CompareAndSwap(false, true) {
 		return ErrBusy
 	}
 	defer s.busy.Store(false)
-	err := o.sendGated(ctx, data, opt)
-	s.mu.Lock()
-	after := s.after
-	s.after = nil
-	s.mu.Unlock()
-	if after != nil {
-		err = errors.Join(err, after())
-	}
-	return err
-}
-
-// sendGated is SendSysex's part that holds the gate.
-func (o *Out) sendGated(ctx context.Context, data []byte, opt SysexOptions) error {
-	s := &o.sysex
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	ctx, stop := context.WithCancel(ctx)
@@ -141,25 +120,16 @@ func (o *Out) sendGated(ctx context.Context, data []byte, opt SysexOptions) erro
 	return err
 }
 
-// stopSysex stops a running SendSysex, and waits until it has returned. Called from its Progress, it waits for
-// nothing, leaves after for SendSysex to call as it returns, and says so.
-func (o *Out) stopSysex(after func() error) bool {
+// stopSysex stops a running SendSysex, and waits until it has returned.
+func (o *Out) stopSysex() {
 	s := &o.sysex
 	s.mu.Lock()
-	stop, done, told := s.stop, s.done, s.told.Load()
-	if stop != nil && told && after != nil {
-		s.after = after
-	}
+	stop, done := s.stop, s.done
 	s.mu.Unlock()
-	if stop == nil {
-		return false
+	if stop != nil {
+		stop()
+		<-done
 	}
-	stop()
-	if told {
-		return after != nil
-	}
-	<-done
-	return false
 }
 
 // awaitPart waits until done says a part of n bytes was sent, ctx is done, or the part is overdue.

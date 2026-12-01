@@ -540,7 +540,7 @@ func TestSendSysexComesBackWholeAndHoldsItsOwnPortAlone(t *testing.T) {
 		data[i] = byte(i % 128)
 	}
 	var progress []int
-	err := o.SendSysex(context.Background(), data, SysexOptions{Part: 300, Progress: func(sent, _ int) {
+	err := o.SendSysex(context.Background(), data, SysexOptions{Part: 300, Gap: -1, Progress: func(sent, _ int) {
 		progress = append(progress, sent)
 		if err := o.Send(time.Time{}, Clock()); !errors.Is(err, ErrBusy) {
 			t.Errorf("Send on the port mid-sysex says %v, want ErrBusy", err)

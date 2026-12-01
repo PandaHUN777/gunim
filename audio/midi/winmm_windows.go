@@ -223,7 +223,7 @@ type outSys struct {
 	part func(context.Context, []byte) error
 
 	mu    sync.Mutex // held over each message out
-	hdr   midiHdr
+	hdr   *midiHdr   // a sysex's header, made as the first goes
 	sysex []byte
 	stuck []byte     // the bytes of a sysex WinMM never handed back, which it may still read
 	args  [2]uintptr // midiOutShortMsg's, made once
@@ -370,16 +370,20 @@ func (s *outSys) long(ctx context.Context, b []byte) error {
 	if s.stuck != nil {
 		return ErrSysexTimeout
 	}
-	s.hdr = midiHdr{data: &b[0], bufferLength: uint32(len(b))}
-	hdr, size := uintptr(unsafe.Pointer(&s.hdr)), unsafe.Sizeof(s.hdr)
+	if s.hdr == nil {
+		s.hdr = new(midiHdr)
+	}
+	*s.hdr = midiHdr{data: &b[0], bufferLength: uint32(len(b))}
+	hdr, size := uintptr(unsafe.Pointer(s.hdr)), unsafe.Sizeof(*s.hdr)
 	if err := mm("midiOutPrepareHeader", call(procMidiOutPrepareHeader, s.h, hdr, size)); err != nil {
 		return err
 	}
 	err := mm("midiOutLongMsg", call(procMidiOutLongMsg, s.h, hdr, size))
 	if err == nil {
-		if err = s.waitDone(ctx, len(b)); errors.Is(err, ErrSysexTimeout) {
-			// WinMM still holds the header, and may yet read b.
+		var held bool
+		if held, err = s.waitDone(ctx, len(b)); held {
 			s.stuck = b
+			abandon(s.hdr, b)
 			return err
 		}
 	}
@@ -388,25 +392,44 @@ func (s *outSys) long(ctx context.Context, b []byte) error {
 	return err
 }
 
-// waitDone waits until WinMM marks s.hdr, of n bytes, done. Once ctx is done it resets the device, which hands
-// the header back. It returns ErrSysexTimeout where WinMM has not, well past the time the part should take.
-func (s *outSys) waitDone(ctx context.Context, n int) error {
+// waitDone waits until WinMM marks s.hdr, of n bytes, done. Once ctx is done, or the part is well overdue, it
+// resets the device, which hands the header back. It says whether WinMM still holds the header sysexGrace after
+// that.
+func (s *outSys) waitDone(ctx context.Context, n int) (held bool, err error) {
 	overdue := sysexAfter(partTime(n) + sysexGrace)
-	var err error
+	reset := func(why error) {
+		call(procMidiOutReset, s.h)
+		err = why
+		overdue = sysexAfter(sysexGrace)
+	}
 	for atomic.LoadUint32(&s.hdr.flags)&mhdrDone == 0 {
 		select {
 		case <-overdue:
-			return ErrSysexTimeout
+			if err != nil {
+				return true, ErrSysexTimeout
+			}
+			reset(ErrSysexTimeout)
+			continue
 		default:
 		}
 		if err == nil && ctx.Err() != nil {
-			call(procMidiOutReset, s.h)
-			err = ctx.Err()
-			overdue = sysexAfter(sysexGrace)
+			reset(ctx.Err())
 		}
 		time.Sleep(time.Millisecond)
 	}
-	return err
+	return false, err
+}
+
+// abandoned holds the headers WinMM never handed back, and their bytes, for good, as WinMM may yet write them.
+var abandoned struct {
+	mu   sync.Mutex
+	held []any
+}
+
+func abandon(hdr *midiHdr, b []byte) {
+	abandoned.mu.Lock()
+	defer abandoned.mu.Unlock()
+	abandoned.held = append(abandoned.held, hdr, b)
 }
 
 func (s *outSys) cancel(*Out) error {
@@ -421,6 +444,14 @@ func (s *outSys) close(*Out) error {
 		_ = windows.SetEvent(s.wake)
 		<-s.done
 		s.sched.clear()
+		if s.h != 0 && s.stuck != nil {
+			// A header WinMM still holds keeps the device from closing: reset it at once.
+			now, reset := context.WithCancel(context.Background())
+			reset()
+			if held, _ := s.waitDone(now, 0); !held {
+				call(procMidiOutUnprepareHdr, s.h, uintptr(unsafe.Pointer(s.hdr)), unsafe.Sizeof(*s.hdr))
+			}
+		}
 		if s.h != 0 {
 			err = mm("midiOutClose", call(procMidiOutClose, s.h))
 		}

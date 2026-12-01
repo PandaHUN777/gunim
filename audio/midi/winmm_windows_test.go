@@ -267,35 +267,37 @@ func TestSendSysexStopsOnCancelAndOnClose(t *testing.T) {
 	}
 }
 
-func TestCloseFromProgressStopsTheSysex(t *testing.T) {
+func TestCancelFromProgressStopsTheSysex(t *testing.T) {
 	o, _ := fakeOut(t)
-	o.sys.part = func(context.Context, []byte) error { return nil }
-	err := o.SendSysex(context.Background(), make([]byte, 8), SysexOptions{Part: 4, Progress: func(int, int) {
-		if err := o.Close(); err != nil {
-			t.Error(err)
-		}
-	}})
-	if !errors.Is(err, ErrClosed) {
-		t.Errorf("SendSysex says %v, want ErrClosed", err)
+	var parts int
+	o.sys.part = func(context.Context, []byte) error {
+		parts++
+		return nil
 	}
-	select {
-	case <-o.sys.done:
-	default:
-		t.Error("the Out's thread still runs after SendSysex returned")
+	ctx, cancel := context.WithCancel(context.Background())
+	err := o.SendSysex(ctx, make([]byte, 8), SysexOptions{Part: 4, Progress: func(int, int) { cancel() }})
+	if !errors.Is(err, context.Canceled) || parts != 1 {
+		t.Errorf("SendSysex says %v after %d parts, want context.Canceled after 1", err, parts)
+	}
+	if err := o.Close(); err != nil {
+		t.Error(err)
 	}
 }
 
 func TestAPartWinMMNeverHandsBackTimesOut(t *testing.T) {
-	var s outSys
+	s := outSys{hdr: new(midiHdr)}
+	grace := []time.Duration{partTime(100) + sysexGrace, sysexGrace}
+
+	// Overdue, the device is reset, and the part gets sysexGrace more to come back.
 	c := useFakeClock(t, nil)
-	if err := s.waitDone(context.Background(), 100); !errors.Is(err, ErrSysexTimeout) {
-		t.Errorf("got %v, want ErrSysexTimeout", err)
+	if held, err := s.waitDone(context.Background(), 100); !held || !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("got held %v, %v; want held, ErrSysexTimeout", held, err)
 	}
-	if want := []time.Duration{partTime(100) + sysexGrace}; !slices.Equal(c.waits, want) {
-		t.Errorf("waited %v, want %v", c.waits, want)
+	if !slices.Equal(c.waits, grace) {
+		t.Errorf("waited %v, want %v", c.waits, grace)
 	}
 
-	// Cancelled, the part gets sysexGrace for the reset to hand it back.
+	// Cancelled, the device is reset at once.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c = useFakeClock(t, func(d time.Duration) <-chan time.Time {
@@ -306,10 +308,24 @@ func TestAPartWinMMNeverHandsBackTimesOut(t *testing.T) {
 		}
 		return nil
 	})
-	if err := s.waitDone(ctx, 100); !errors.Is(err, ErrSysexTimeout) {
-		t.Errorf("cancelled, got %v, want ErrSysexTimeout", err)
+	if held, err := s.waitDone(ctx, 100); !held || !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("cancelled, got held %v, %v; want held, ErrSysexTimeout", held, err)
 	}
-	if want := []time.Duration{partTime(100) + sysexGrace, sysexGrace}; !slices.Equal(c.waits, want) {
-		t.Errorf("cancelled, waited %v, want %v", c.waits, want)
+	if !slices.Equal(c.waits, grace) {
+		t.Errorf("cancelled, waited %v, want %v", c.waits, grace)
+	}
+
+	// Handed back after the reset, the part is no longer held.
+	useFakeClock(t, func(d time.Duration) <-chan time.Time {
+		if d == sysexGrace {
+			s.hdr.flags = mhdrDone
+			return nil
+		}
+		ch := make(chan time.Time)
+		close(ch)
+		return ch
+	})
+	if held, err := s.waitDone(context.Background(), 100); held || !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("handed back, got held %v, %v; want not held, ErrSysexTimeout", held, err)
 	}
 }
