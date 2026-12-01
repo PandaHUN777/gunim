@@ -219,6 +219,7 @@ type Out struct {
 	addr  portAddr
 	state atomic.Pointer[error] // ErrGone or ErrClosed once either is so
 	notes sounding
+	sysex sysexState
 	sys   outSys
 }
 
@@ -262,7 +263,10 @@ func (o *Out) Err() error {
 // message, so a host can call it from the goroutine that renders its
 // sound. On Linux a sysex is handed whole to the sequencer, and on
 // macOS to CoreMIDI. On Windows a sysex due now is sent before Send
-// returns, and one sent ahead is copied to wait.
+// returns, and one sent ahead is copied to wait. [Out.SendSysex] sends
+// a long sysex in parts, and tells how far it has got.
+//
+// Send returns [ErrBusy] while SendSysex sends on o.
 func (o *Out) Send(at time.Time, m Message) error {
 	if e := o.state.Load(); e != nil {
 		return *e
@@ -270,6 +274,10 @@ func (o *Out) Send(at time.Time, m Message) error {
 	if m.Len() == 0 {
 		return fmt.Errorf("midi: a message of status %#x is undefined", m.Status)
 	}
+	if !o.sysex.gate.TryRLock() {
+		return ErrBusy
+	}
+	defer o.sysex.gate.RUnlock()
 	if err := o.sys.send(o, at, m); err != nil {
 		return err
 	}
@@ -279,11 +287,16 @@ func (o *Out) Send(at time.Time, m Message) error {
 
 // Cancel lets go of the messages sent ahead that have yet to leave,
 // NoteOffs among them. The notes already sounding stay on, so a host
-// that stops follows Cancel with [Out.NotesOff].
+// that stops follows Cancel with [Out.NotesOff]. It returns [ErrBusy]
+// while [Out.SendSysex] sends on o.
 func (o *Out) Cancel() error {
 	if e := o.state.Load(); e != nil {
 		return *e
 	}
+	if !o.sysex.gate.TryRLock() {
+		return ErrBusy
+	}
+	defer o.sysex.gate.RUnlock()
 	return o.sys.cancel(o)
 }
 
@@ -291,11 +304,16 @@ func (o *Out) Cancel() error {
 // sends a NoteOff for each note struck whose NoteOff has yet to leave,
 // and lifts the sustain pedal, [Control] 64 to 0, on each channel that
 // played a note or moved the pedal. A host that stops calls
-// [Out.Cancel], then NotesOff. It makes nothing new.
+// [Out.Cancel], then NotesOff. It makes nothing new. It returns
+// [ErrBusy] while [Out.SendSysex] sends on o.
 func (o *Out) NotesOff() error {
 	if e := o.state.Load(); e != nil {
 		return *e
 	}
+	if !o.sysex.gate.TryRLock() {
+		return ErrBusy
+	}
+	defer o.sysex.gate.RUnlock()
 	return o.endNotes()
 }
 
@@ -313,12 +331,14 @@ func (o *Out) endNotes() error {
 }
 
 // Close lets go of messages yet to leave, lets go of the notes left
-// sounding as [Out.NotesOff] does, and closes o.
+// sounding as [Out.NotesOff] does, and closes o. It stops a sysex
+// [Out.SendSysex] sends, and waits until that has returned.
 func (o *Out) Close() error {
 	e := o.state.Swap(&ErrClosed)
 	if e != nil && errors.Is(*e, ErrClosed) {
 		return nil
 	}
+	o.stopSysex()
 	open.mu.Lock()
 	delete(open.outs, o)
 	open.mu.Unlock()
@@ -331,6 +351,7 @@ func (o *Out) Close() error {
 
 func (o *Out) gone() { //nolint:unused // Likewise.
 	if o.state.CompareAndSwap(nil, &ErrGone) {
+		o.stopSysex()
 		o.sys.gone(o)
 	}
 }

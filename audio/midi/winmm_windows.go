@@ -3,6 +3,8 @@
 package midi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -32,6 +34,7 @@ var (
 	procMidiOutLongMsg        = winmm.NewProc("midiOutLongMsg")
 	procMidiOutPrepareHeader  = winmm.NewProc("midiOutPrepareHeader")
 	procMidiOutUnprepareHdr   = winmm.NewProc("midiOutUnprepareHeader")
+	procMidiOutReset          = winmm.NewProc("midiOutReset")
 	procMidiInGetNumDevs      = winmm.NewProc("midiInGetNumDevs")
 	procMidiInGetDevCapsW     = winmm.NewProc("midiInGetDevCapsW")
 	procMidiInOpen            = winmm.NewProc("midiInOpen")
@@ -216,10 +219,13 @@ type outSys struct {
 
 	// write sends a message at once: writeDevice, or a test's own.
 	write func(Message) error
+	// part sends one part of a sysex and waits until it has left: writePart, or a test's own.
+	part func(context.Context, []byte) error
 
 	mu    sync.Mutex // held over each message out
-	hdr   midiHdr
+	hdr   *midiHdr   // a sysex's header, made as the first goes
 	sysex []byte
+	stuck []byte     // the bytes of a sysex WinMM never handed back, which it may still read
 	args  [2]uintptr // midiOutShortMsg's, made once
 }
 
@@ -231,6 +237,7 @@ func (s *outSys) open(o *Out) error {
 		call(procMidiOutClose, s.h)
 		return err
 	}
+	s.part = s.writePart
 	return nil
 }
 
@@ -271,6 +278,8 @@ func (s *outSys) run(o *Out) {
 	defer runtime.UnlockOSThread()
 	handles := []windows.Handle{s.wake, s.timer}
 	for !s.quit.Load() {
+		// Messages due wait while SendSysex runs.
+		o.sysex.gate.RLock()
 		for {
 			m, ok := s.sched.due(sinceEpoch(time.Now()))
 			if !ok {
@@ -278,11 +287,13 @@ func (s *outSys) run(o *Out) {
 			}
 			if err := s.write(m); err != nil {
 				if e, ok := err.(*mmError); ok && e.gone() { //nolint:errorlint // write returns it bare
+					o.sysex.gate.RUnlock()
 					go o.gone()
 					return
 				}
 			}
 		}
+		o.sysex.gate.RUnlock()
 		if at, ok := s.sched.next(); ok {
 			d := at - sinceEpoch(time.Now())
 			if d <= 0 {
@@ -305,7 +316,7 @@ func (s *outSys) send(o *Out, at time.Time, m Message) error {
 	case now:
 		err = s.write(m)
 		if e, ok := err.(*mmError); ok && e.gone() { //nolint:errorlint // write returns it bare
-			o.gone()
+			go o.gone()
 			return ErrGone
 		}
 		return err
@@ -329,20 +340,96 @@ func (s *outSys) writeDevice(m Message) error {
 		}
 		return nil
 	}
+	if s.stuck != nil {
+		return ErrSysexTimeout
+	}
 	s.sysex = m.AppendTo(s.sysex[:0])
-	s.hdr = midiHdr{data: &s.sysex[0], bufferLength: uint32(len(s.sysex))}
-	hdr, size := uintptr(unsafe.Pointer(&s.hdr)), unsafe.Sizeof(s.hdr)
+	return s.long(context.Background(), s.sysex)
+}
+
+// sendSysex sends b in parts through s.part, each sent before the next goes.
+func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
+	err := sendParts(ctx, b, opt, s.part)
+	var e *mmError
+	if errors.As(err, &e) && e.gone() {
+		go o.gone()
+		return ErrGone
+	}
+	return err
+}
+
+// writePart sends b, one part of a sysex, and waits until it has left.
+func (s *outSys) writePart(ctx context.Context, b []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.long(ctx, b)
+}
+
+// long sends b with midiOutLongMsg, held by s.mu, and waits until WinMM marks it done.
+func (s *outSys) long(ctx context.Context, b []byte) error {
+	if s.stuck != nil {
+		return ErrSysexTimeout
+	}
+	if s.hdr == nil {
+		s.hdr = new(midiHdr)
+	}
+	*s.hdr = midiHdr{data: &b[0], bufferLength: uint32(len(b))}
+	hdr, size := uintptr(unsafe.Pointer(s.hdr)), unsafe.Sizeof(*s.hdr)
 	if err := mm("midiOutPrepareHeader", call(procMidiOutPrepareHeader, s.h, hdr, size)); err != nil {
 		return err
 	}
 	err := mm("midiOutLongMsg", call(procMidiOutLongMsg, s.h, hdr, size))
 	if err == nil {
-		for atomic.LoadUint32(&s.hdr.flags)&mhdrDone == 0 {
-			time.Sleep(time.Millisecond)
+		var held bool
+		if held, err = s.waitDone(ctx, len(b)); held {
+			s.stuck = b
+			abandon(s.hdr, b)
+			return err
 		}
 	}
 	call(procMidiOutUnprepareHdr, s.h, hdr, size)
+	runtime.KeepAlive(b)
 	return err
+}
+
+// waitDone waits until WinMM marks s.hdr, of n bytes, done. Once ctx is done, or the part is well overdue, it
+// resets the device, which hands the header back. It says whether WinMM still holds the header sysexGrace after
+// that.
+func (s *outSys) waitDone(ctx context.Context, n int) (held bool, err error) {
+	overdue := sysexAfter(partTime(n) + sysexGrace)
+	reset := func(why error) {
+		call(procMidiOutReset, s.h)
+		err = why
+		overdue = sysexAfter(sysexGrace)
+	}
+	for atomic.LoadUint32(&s.hdr.flags)&mhdrDone == 0 {
+		select {
+		case <-overdue:
+			if err != nil {
+				return true, ErrSysexTimeout
+			}
+			reset(ErrSysexTimeout)
+			continue
+		default:
+		}
+		if err == nil && ctx.Err() != nil {
+			reset(ctx.Err())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return false, err
+}
+
+// abandoned holds the headers WinMM never handed back, and their bytes, for good, as WinMM may yet write them.
+var abandoned struct {
+	mu   sync.Mutex
+	held []any
+}
+
+func abandon(hdr *midiHdr, b []byte) {
+	abandoned.mu.Lock()
+	defer abandoned.mu.Unlock()
+	abandoned.held = append(abandoned.held, hdr, b)
 }
 
 func (s *outSys) cancel(*Out) error {
@@ -357,9 +444,13 @@ func (s *outSys) close(*Out) error {
 		_ = windows.SetEvent(s.wake)
 		<-s.done
 		s.sched.clear()
+		// A sysex Send sends on its caller's goroutine holds s.mu until it has left.
+		s.mu.Lock()
 		if s.h != 0 {
+			s.unstick()
 			err = mm("midiOutClose", call(procMidiOutClose, s.h))
 		}
+		s.mu.Unlock()
 		_ = windows.CloseHandle(s.timer)
 		_ = windows.CloseHandle(s.wake)
 		if s.period {
@@ -367,6 +458,20 @@ func (s *outSys) close(*Out) error {
 		}
 	})
 	return err
+}
+
+// unstick resets the device at once where WinMM still holds a sysex's header, which keeps the device from
+// closing, and unprepares the header where WinMM hands it back. It is called with s.mu held.
+func (s *outSys) unstick() {
+	if s.stuck == nil {
+		return
+	}
+	now, reset := context.WithCancel(context.Background())
+	reset()
+	if held, _ := s.waitDone(now, 0); !held {
+		call(procMidiOutUnprepareHdr, s.h, uintptr(unsafe.Pointer(s.hdr)), unsafe.Sizeof(*s.hdr))
+		s.stuck = nil
+	}
 }
 
 func (s *outSys) gone(o *Out) { _ = s.close(o) }

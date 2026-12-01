@@ -3,6 +3,7 @@
 package midi
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -55,6 +56,7 @@ const (
 	evStop         = 32
 	evClock        = 36
 	evTuneRequest  = 40
+	evEcho         = 50
 	evReset        = 41
 	evSensing      = 42
 	evClientStart  = 60
@@ -489,7 +491,9 @@ func (s *outSys) send(o *Out, at time.Time, m Message) error {
 		dstClient: o.addr.client, dstPort: o.addr.port,
 	}
 	if m.Status == 0xF0 {
-		return sendSysex(ev, m.Sysex)
+		b := append(append(append(seq.sysex[:0], 0xF0), m.Sysex...), 0xF7)
+		seq.sysex = b
+		return outputSysex(ev, b)
 	}
 	encode(ev, m)
 	return output(ev)
@@ -544,9 +548,8 @@ func encode(ev *seqEvent, m Message) {
 	}
 }
 
-func sendSysex(ev *seqEvent, data []byte) error {
-	b := append(append(append(seq.sysex[:0], 0xF0), data...), 0xF7)
-	seq.sysex = b
+// outputSysex sends b, a sysex's bytes or a part of them, as events of at most sysexChunk bytes, held by seq.mu.
+func outputSysex(ev *seqEvent, b []byte) error {
 	ev.typ = evSysex
 	ev.flags |= lengthVariable
 	for len(b) > 0 {
@@ -578,6 +581,64 @@ func output(ev *seqEvent) error {
 		return ErrFull
 	default:
 		return &alsaError{"snd_seq_event_output_direct", code}
+	}
+}
+
+// echoes are the channels SendSysex waits on, by the number its echo event carries.
+var (
+	echoes   sync.Map
+	echoNext atomic.Uint32
+)
+
+// sendSysex sends b in parts. Each part is followed by an echo event to the client's own port, which comes back
+// once the sequencer has handed the part on. seq.mu is held for each part alone. A Gap of 0 paces the parts at
+// the speed of a DIN cable, as the kernel drops what overflows a device's output buffer.
+func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
+	if opt.Gap == 0 {
+		opt.Gap = partTime(opt.Part)
+	}
+	back := make(chan struct{}, 1)
+	return sendParts(ctx, b, opt, func(ctx context.Context, part []byte) error {
+		id := echoNext.Add(1)
+		echoes.Store(id, back)
+		defer echoes.Delete(id)
+		if err := s.sendPart(o, part, id); err != nil {
+			return err
+		}
+		return awaitPart(ctx, back, len(part))
+	})
+}
+
+// sendPart sends part to o's port, and an echo event of number id after it.
+func (s *outSys) sendPart(o *Out, part []byte, id uint32) error {
+	seq.mu.Lock()
+	defer seq.mu.Unlock()
+	ev := &seq.ev
+	*ev = seqEvent{
+		flags: timeStampReal, tag: s.tag, queue: uint8(seq.queue),
+		srcClient: seq.client, srcPort: seq.port,
+		dstClient: o.addr.client, dstPort: o.addr.port,
+	}
+	if err := outputSysex(ev, part); err != nil {
+		return err
+	}
+	*ev = seqEvent{
+		typ: evEcho, flags: timeStampReal, tag: s.tag, queue: uint8(seq.queue),
+		srcClient: seq.client, srcPort: seq.port,
+		dstClient: seq.client, dstPort: seq.port,
+	}
+	binary.NativeEndian.PutUint32(ev.data[0:], id)
+	return output(ev)
+}
+
+// echoed wakes the SendSysex an echo event came back to.
+func echoed(ev *seqEvent) {
+	v, _ := echoes.Load(binary.NativeEndian.Uint32(ev.data[0:]))
+	if back, ok := v.(chan struct{}); ok {
+		select {
+		case back <- struct{}{}:
+		default:
+		}
 	}
 }
 
@@ -719,6 +780,10 @@ func received(ev *seqEvent) {
 			goneWhere(func(b portAddr, _ bool) bool { return b.client == a.client })
 		}
 		announce()
+		return
+	}
+	if ev.typ == evEcho && ev.srcClient == seq.client && ev.srcPort == seq.port {
+		echoed(ev)
 		return
 	}
 	t := time.Now()

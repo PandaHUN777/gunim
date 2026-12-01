@@ -3,6 +3,8 @@
 package midi
 
 import (
+	"context"
+	"errors"
 	"runtime"
 	"slices"
 	"sync"
@@ -181,5 +183,171 @@ func TestABusyPortSaysAnotherProgramMayHoldIt(t *testing.T) {
 		if got := mm("midiInOpen", code).Error(); got != want {
 			t.Errorf("code %d says %q; want %q", code, got, want)
 		}
+	}
+}
+
+// holdParts has o send its sysex parts to got, each held until a value on release, or until its ctx is done.
+func holdParts(o *Out) (got chan []byte, release chan struct{}) {
+	got, release = make(chan []byte, 64), make(chan struct{})
+	o.sys.part = func(ctx context.Context, b []byte) error {
+		got <- slices.Clone(b)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return got, release
+}
+
+func TestSendSysexHoldsItsOwnPortAlone(t *testing.T) {
+	o, _ := fakeOut(t)
+	other, k := fakeOut(t)
+	got, release := holdParts(o)
+	progress := make(chan int, 8)
+	done := make(chan error)
+	go func() {
+		done <- o.SendSysex(context.Background(), make([]byte, 8), SysexOptions{
+			Part:     4,
+			Progress: func(sent, _ int) { progress <- sent },
+		})
+	}()
+	sent := <-got
+	if err := o.Send(time.Time{}, Clock()); !errors.Is(err, ErrBusy) {
+		t.Errorf("Send on the port mid-sysex says %v, want ErrBusy", err)
+	}
+	if err := o.SendSysex(context.Background(), []byte{1}, SysexOptions{}); !errors.Is(err, ErrBusy) {
+		t.Errorf("a second SendSysex says %v, want ErrBusy", err)
+	}
+	if err := other.Send(time.Time{}, Clock()); err != nil || len(k.arrived()) != 1 {
+		t.Errorf("another port's Send says %v and sent %d, want it sent at once", err, len(k.arrived()))
+	}
+	release <- struct{}{}
+	sent = append(sent, <-got...)
+	release <- struct{}{}
+	sent = append(sent, <-got...)
+	release <- struct{}{}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if p := []int{<-progress, <-progress, <-progress}; !slices.Equal(p, []int{4, 8, 10}) || len(progress) != 0 {
+		t.Errorf("progress %v and %d more, want 4, 8, 10", p, len(progress))
+	}
+	if want := Sysex(make([]byte, 8)).AppendTo(nil); !slices.Equal(sent, want) {
+		t.Errorf("sent % x, want % x", sent, want)
+	}
+	if err := o.Send(time.Time{}, Clock()); err != nil {
+		t.Errorf("Send after the sysex says %v", err)
+	}
+}
+
+func TestSendSysexStopsOnCancelAndOnClose(t *testing.T) {
+	o, _ := fakeOut(t)
+	got, _ := holdParts(o)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error)
+	go func() { done <- o.SendSysex(ctx, make([]byte, 8), SysexOptions{Part: 4}) }()
+	<-got
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled SendSysex says %v, want context.Canceled", err)
+	}
+	if err := o.Send(time.Time{}, Clock()); err != nil {
+		t.Errorf("Send after a cancelled sysex says %v", err)
+	}
+
+	go func() { done <- o.SendSysex(context.Background(), make([]byte, 8), SysexOptions{Part: 4}) }()
+	<-got
+	if err := o.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrClosed) {
+		t.Errorf("a SendSysex stopped by Close says %v, want ErrClosed", err)
+	}
+}
+
+func TestCancelFromProgressStopsTheSysex(t *testing.T) {
+	o, _ := fakeOut(t)
+	var parts int
+	o.sys.part = func(context.Context, []byte) error {
+		parts++
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	err := o.SendSysex(ctx, make([]byte, 8), SysexOptions{Part: 4, Progress: func(int, int) { cancel() }})
+	if !errors.Is(err, context.Canceled) || parts != 1 {
+		t.Errorf("SendSysex says %v after %d parts, want context.Canceled after 1", err, parts)
+	}
+	if err := o.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAPartWinMMNeverHandsBackTimesOut(t *testing.T) {
+	s := outSys{hdr: new(midiHdr)}
+	grace := []time.Duration{partTime(100) + sysexGrace, sysexGrace}
+
+	// Overdue, the device is reset, and the part gets sysexGrace more to come back.
+	c := useFakeClock(t, nil)
+	if held, err := s.waitDone(context.Background(), 100); !held || !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("got held %v, %v; want held, ErrSysexTimeout", held, err)
+	}
+	if !slices.Equal(c.waits, grace) {
+		t.Errorf("waited %v, want %v", c.waits, grace)
+	}
+
+	// Cancelled, the device is reset at once.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c = useFakeClock(t, func(d time.Duration) <-chan time.Time {
+		if d == sysexGrace {
+			ch := make(chan time.Time)
+			close(ch)
+			return ch
+		}
+		return nil
+	})
+	if held, err := s.waitDone(ctx, 100); !held || !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("cancelled, got held %v, %v; want held, ErrSysexTimeout", held, err)
+	}
+	if !slices.Equal(c.waits, grace) {
+		t.Errorf("cancelled, waited %v, want %v", c.waits, grace)
+	}
+
+	// Handed back after the reset, the part is no longer held.
+	useFakeClock(t, func(d time.Duration) <-chan time.Time {
+		if d == sysexGrace {
+			s.hdr.flags = mhdrDone
+			return nil
+		}
+		ch := make(chan time.Time)
+		close(ch)
+		return ch
+	})
+	if held, err := s.waitDone(context.Background(), 100); held || !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("handed back, got held %v, %v; want not held, ErrSysexTimeout", held, err)
+	}
+}
+
+func TestAStuckHeaderIsResetBeforeTheDeviceCloses(t *testing.T) {
+	s := outSys{hdr: new(midiHdr), stuck: []byte{0xF0, 0xF7}}
+	grace := []time.Duration{sysexGrace, sysexGrace}
+
+	// Not handed back: it stays stuck, kept in abandoned since it timed out.
+	c := useFakeClock(t, nil)
+	s.unstick()
+	if s.stuck == nil || !slices.Equal(c.waits, grace) {
+		t.Errorf("stuck %v after waits %v; want still stuck after %v", s.stuck, c.waits, grace)
+	}
+
+	// Handed back after the reset: it is unprepared.
+	useFakeClock(t, func(time.Duration) <-chan time.Time {
+		s.hdr.flags = mhdrDone
+		return nil
+	})
+	s.unstick()
+	if s.stuck != nil {
+		t.Error("a header handed back after the reset is still stuck")
 	}
 }

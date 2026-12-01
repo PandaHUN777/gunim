@@ -3,6 +3,8 @@
 package midi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math/bits"
 	"runtime"
@@ -55,12 +57,15 @@ var (
 	midiObjectGetString    func(obj uint32, prop uintptr, out *uintptr) int32
 	midiObjectGetInteger   func(obj uint32, prop uintptr, out *int32) int32
 	midiFlushOutput        func(dest uint32) int32
+	midiSendSysex          func(req unsafe.Pointer) int32
 	cfStringCreate         func(alloc uintptr, s string, encoding uint32) uintptr
 	cfStringGetCString     func(s uintptr, buf *byte, size int, encoding uint32) bool
 	cfRelease              func(ref uintptr)
 	cfRunLoopRunInMode     func(mode uintptr, seconds float64, returnAfterSource bool) int32
 	machAbsoluteTime       func() uint64
 	machTimebaseInfo       func(info *timebase) int32
+	cMalloc                func(n uintptr) unsafe.Pointer
+	cFree                  func(p unsafe.Pointer)
 
 	// midiSend is MIDISend's address: Send calls it through SyscallN,
 	// with arguments held in the Out, so a message makes nothing new.
@@ -75,6 +80,8 @@ var (
 	// readProc and notifyProc are the callbacks CoreMIDI calls, made
 	// once: purego keeps a callback for good.
 	readProc, notifyProc uintptr
+	// sysexDoneProc is every MIDISysexSendRequest's completionProc.
+	sysexDoneProc uintptr
 )
 
 type timebase struct{ numer, denom uint32 }
@@ -114,12 +121,15 @@ func load() error {
 		purego.RegisterLibFunc(&midiObjectGetString, cm, "MIDIObjectGetStringProperty")
 		purego.RegisterLibFunc(&midiObjectGetInteger, cm, "MIDIObjectGetIntegerProperty")
 		purego.RegisterLibFunc(&midiFlushOutput, cm, "MIDIFlushOutput")
+		purego.RegisterLibFunc(&midiSendSysex, cm, "MIDISendSysex")
 		purego.RegisterLibFunc(&cfStringCreate, cf, "CFStringCreateWithCString")
 		purego.RegisterLibFunc(&cfStringGetCString, cf, "CFStringGetCString")
 		purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
 		purego.RegisterLibFunc(&cfRunLoopRunInMode, cf, "CFRunLoopRunInMode")
 		purego.RegisterLibFunc(&machAbsoluteTime, sys, "mach_absolute_time")
 		purego.RegisterLibFunc(&machTimebaseInfo, sys, "mach_timebase_info")
+		purego.RegisterLibFunc(&cMalloc, sys, "malloc")
+		purego.RegisterLibFunc(&cFree, sys, "free")
 		if midiSend, err = purego.Dlsym(cm, "MIDISend"); err != nil {
 			loadErr = err
 			return
@@ -155,6 +165,7 @@ func load() error {
 		clock.host, clock.at = h0+(h1-h0)/2, now
 		readProc = purego.NewCallback(read)
 		notifyProc = purego.NewCallback(notify)
+		sysexDoneProc = purego.NewCallback(sysexDone)
 	})
 	return loadErr
 }
@@ -421,6 +432,104 @@ func (s *outSys) write(b []byte, ts uint64, data []byte) int32 {
 	s.args = [3]uintptr{uintptr(s.port), uintptr(s.dest), uintptr(unsafe.Pointer(&b[0]))}
 	r, _, _ := purego.SyscallN(midiSend, s.args[:]...)
 	return int32(r)
+}
+
+// sysexRequest is MIDISysexSendRequest. It lives in C memory, as CoreMIDI holds and writes it after
+// MIDISendSysex returns.
+type sysexRequest struct {
+	dest        uint32
+	data        uintptr
+	bytesToSend uint32 // what is left to send, which CoreMIDI counts down
+	complete    bool   // set by CoreMIDI at the end, or by the client to stop
+	reserved    [3]byte
+	completion  uintptr
+	refCon      uintptr
+}
+
+// sysexSends are the channels SendSysex waits on, by their request's refCon.
+var (
+	sysexSends sync.Map
+	sysexNext  atomic.Uintptr
+)
+
+// progressEvery is how often SendSysex reads how far a request has got.
+const progressEvery = 20 * time.Millisecond
+
+// sysexDone is the completionProc: it wakes the SendSysex waiting on the request.
+func sysexDone(req uintptr) {
+	r := (*sysexRequest)(unsafe.Pointer(req))
+	v, _ := sysexSends.LoadAndDelete(r.refCon)
+	if done, ok := v.(chan struct{}); ok {
+		close(done)
+	}
+}
+
+// sendSysex sends b as one MIDISendSysex request, which CoreMIDI paces itself. It reports progress from the
+// request's bytesToSend, and ends on its completionProc. Once ctx is done it sets the request's complete, which
+// stops it. Where the request stalls for sysexGrace it returns ErrSysexTimeout, and leaves the request's memory to
+// CoreMIDI.
+func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
+	size := unsafe.Sizeof(sysexRequest{})
+	mem := cMalloc(size + uintptr(len(b)))
+	if mem == nil {
+		return errors.New("midi: no memory for a sysex request")
+	}
+	data := unsafe.Add(mem, size)
+	copy(unsafe.Slice((*byte)(data), len(b)), b)
+	req := (*sysexRequest)(mem)
+	key := sysexNext.Add(1)
+	*req = sysexRequest{
+		dest: s.dest, data: uintptr(data), bytesToSend: uint32(len(b)),
+		completion: sysexDoneProc, refCon: key,
+	}
+	done := make(chan struct{})
+	sysexSends.Store(key, done)
+	if st := midiSendSysex(mem); st != noErr {
+		sysexSends.Delete(key)
+		cFree(mem)
+		if goneStatus(st) {
+			go o.gone()
+			return ErrGone
+		}
+		return osErr("MIDISendSysex", st)
+	}
+	tick := time.NewTicker(progressEvery)
+	defer tick.Stop()
+	stop := ctx.Done()
+	overdue := sysexAfter(sysexGrace)
+	last, moved := 0, 0
+	for {
+		select {
+		case <-done:
+			cFree(mem)
+			if stop == nil {
+				return ctx.Err()
+			}
+			if last < len(b) {
+				opt.Progress(len(b), len(b))
+			}
+			return nil
+		case <-stop:
+			req.complete = true
+			stop = nil
+			overdue = sysexAfter(sysexGrace)
+		case <-overdue:
+			// Stopped, so a slow CoreMIDI sends nothing more of it after the gate opens.
+			req.complete = true
+			sysexSends.Delete(key)
+			return ErrSysexTimeout
+		case <-tick.C:
+			sent := len(b) - int(atomic.LoadUint32(&req.bytesToSend))
+			if sent != moved && stop != nil {
+				moved = sent
+				overdue = sysexAfter(sysexGrace)
+			}
+			if sent-last >= opt.Part && sent < len(b) && stop != nil {
+				last = sent
+				opt.Progress(sent, len(b))
+			}
+		}
+	}
 }
 
 func (s *outSys) cancel(*Out) error {
