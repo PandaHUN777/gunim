@@ -4,6 +4,7 @@ package midi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/bits"
 	"runtime"
@@ -63,6 +64,8 @@ var (
 	cfRunLoopRunInMode     func(mode uintptr, seconds float64, returnAfterSource bool) int32
 	machAbsoluteTime       func() uint64
 	machTimebaseInfo       func(info *timebase) int32
+	cMalloc                func(n uintptr) unsafe.Pointer
+	cFree                  func(p unsafe.Pointer)
 
 	// midiSend is MIDISend's address: Send calls it through SyscallN,
 	// with arguments held in the Out, so a message makes nothing new.
@@ -125,6 +128,8 @@ func load() error {
 		purego.RegisterLibFunc(&cfRunLoopRunInMode, cf, "CFRunLoopRunInMode")
 		purego.RegisterLibFunc(&machAbsoluteTime, sys, "mach_absolute_time")
 		purego.RegisterLibFunc(&machTimebaseInfo, sys, "mach_timebase_info")
+		purego.RegisterLibFunc(&cMalloc, sys, "malloc")
+		purego.RegisterLibFunc(&cFree, sys, "free")
 		if midiSend, err = purego.Dlsym(cm, "MIDISend"); err != nil {
 			loadErr = err
 			return
@@ -429,26 +434,21 @@ func (s *outSys) write(b []byte, ts uint64, data []byte) int32 {
 	return int32(r)
 }
 
-// sysexRequest is MIDISysexSendRequest.
+// sysexRequest is MIDISysexSendRequest. It lives in C memory, as CoreMIDI holds and writes it after
+// MIDISendSysex returns.
 type sysexRequest struct {
 	dest        uint32
-	data        *byte
+	data        uintptr
 	bytesToSend uint32 // what is left to send, which CoreMIDI counts down
 	complete    bool   // set by CoreMIDI at the end, or by the client to stop
-	reserved    [4]byte
+	reserved    [3]byte
 	completion  uintptr
 	refCon      uintptr
 }
 
-// A sysexSend is a request CoreMIDI holds, with its data, kept in sysexSends until it completes.
-type sysexSend struct {
-	req  sysexRequest
-	data []byte
-	done chan struct{}
-}
-
+// sysexSends are the channels SendSysex waits on, by their request's refCon.
 var (
-	sysexSends sync.Map // by refCon
+	sysexSends sync.Map
 	sysexNext  atomic.Uintptr
 )
 
@@ -459,24 +459,34 @@ const progressEvery = 20 * time.Millisecond
 func sysexDone(req uintptr) {
 	r := (*sysexRequest)(unsafe.Pointer(req))
 	v, _ := sysexSends.LoadAndDelete(r.refCon)
-	if q, ok := v.(*sysexSend); ok {
-		close(q.done)
+	if done, ok := v.(chan struct{}); ok {
+		close(done)
 	}
 }
 
 // sendSysex sends b as one MIDISendSysex request, which CoreMIDI paces itself. It reports progress from the
 // request's bytesToSend, and ends on its completionProc. Once ctx is done it sets the request's complete, which
-// stops it.
+// stops it. Where the request stalls for sysexGrace it returns ErrSysexTimeout, and leaves the request's memory to
+// CoreMIDI.
 func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
-	q := &sysexSend{data: b, done: make(chan struct{})}
+	size := unsafe.Sizeof(sysexRequest{})
+	mem := cMalloc(size + uintptr(len(b)))
+	if mem == nil {
+		return errors.New("midi: no memory for a sysex request")
+	}
+	data := unsafe.Add(mem, size)
+	copy(unsafe.Slice((*byte)(data), len(b)), b)
+	req := (*sysexRequest)(mem)
 	key := sysexNext.Add(1)
-	q.req = sysexRequest{
-		dest: s.dest, data: &b[0], bytesToSend: uint32(len(b)),
+	*req = sysexRequest{
+		dest: s.dest, data: uintptr(data), bytesToSend: uint32(len(b)),
 		completion: sysexDoneProc, refCon: key,
 	}
-	sysexSends.Store(key, q)
-	if st := midiSendSysex(unsafe.Pointer(&q.req)); st != noErr {
+	done := make(chan struct{})
+	sysexSends.Store(key, done)
+	if st := midiSendSysex(mem); st != noErr {
 		sysexSends.Delete(key)
+		cFree(mem)
 		if goneStatus(st) {
 			go o.gone()
 			return ErrGone
@@ -486,11 +496,12 @@ func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptio
 	tick := time.NewTicker(progressEvery)
 	defer tick.Stop()
 	stop := ctx.Done()
-	last := 0
+	overdue := sysexAfter(sysexGrace)
+	last, moved := 0, 0
 	for {
 		select {
-		case <-q.done:
-			runtime.KeepAlive(q)
+		case <-done:
+			cFree(mem)
 			if stop == nil {
 				return ctx.Err()
 			}
@@ -499,10 +510,19 @@ func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptio
 			}
 			return nil
 		case <-stop:
-			q.req.complete = true
+			req.complete = true
 			stop = nil
+			overdue = sysexAfter(sysexGrace)
+		case <-overdue:
+			sysexSends.Delete(key)
+			return ErrSysexTimeout
 		case <-tick.C:
-			if sent := len(b) - int(atomic.LoadUint32(&q.req.bytesToSend)); sent-last >= opt.Part && sent < len(b) {
+			sent := len(b) - int(atomic.LoadUint32(&req.bytesToSend))
+			if sent != moved && stop != nil {
+				moved = sent
+				overdue = sysexAfter(sysexGrace)
+			}
+			if sent-last >= opt.Part && sent < len(b) && stop != nil {
 				last = sent
 				opt.Progress(sent, len(b))
 			}

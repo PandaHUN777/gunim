@@ -266,3 +266,50 @@ func TestSendSysexStopsOnCancelAndOnClose(t *testing.T) {
 		t.Errorf("a SendSysex stopped by Close says %v, want ErrClosed", err)
 	}
 }
+
+func TestCloseFromProgressStopsTheSysex(t *testing.T) {
+	o, _ := fakeOut(t)
+	o.sys.part = func(context.Context, []byte) error { return nil }
+	err := o.SendSysex(context.Background(), make([]byte, 8), SysexOptions{Part: 4, Progress: func(int, int) {
+		if err := o.Close(); err != nil {
+			t.Error(err)
+		}
+	}})
+	if !errors.Is(err, ErrClosed) {
+		t.Errorf("SendSysex says %v, want ErrClosed", err)
+	}
+	select {
+	case <-o.sys.done:
+	default:
+		t.Error("the Out's thread still runs after SendSysex returned")
+	}
+}
+
+func TestAPartWinMMNeverHandsBackTimesOut(t *testing.T) {
+	var s outSys
+	c := useFakeClock(t, nil)
+	if err := s.waitDone(context.Background(), 100); !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("got %v, want ErrSysexTimeout", err)
+	}
+	if want := []time.Duration{partTime(100) + sysexGrace}; !slices.Equal(c.waits, want) {
+		t.Errorf("waited %v, want %v", c.waits, want)
+	}
+
+	// Cancelled, the part gets sysexGrace for the reset to hand it back.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c = useFakeClock(t, func(d time.Duration) <-chan time.Time {
+		if d == sysexGrace {
+			ch := make(chan time.Time)
+			close(ch)
+			return ch
+		}
+		return nil
+	})
+	if err := s.waitDone(ctx, 100); !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("cancelled, got %v, want ErrSysexTimeout", err)
+	}
+	if want := []time.Duration{partTime(100) + sysexGrace, sysexGrace}; !slices.Equal(c.waits, want) {
+		t.Errorf("cancelled, waited %v, want %v", c.waits, want)
+	}
+}

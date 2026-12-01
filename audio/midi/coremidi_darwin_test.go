@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
@@ -294,5 +295,12 @@ func TestTimesMatchTheClock(t *testing.T) {
 	}
 	if hostAt(now.Add(-time.Second)) != 0 || hostAt(time.Time{}) != 0 {
 		t.Error("a time past is not sent at once")
+	}
+}
+
+func TestSysexRequestIsLaidOutAsCoreMIDIs(t *testing.T) {
+	var r sysexRequest
+	if a, b, n := unsafe.Offsetof(r.completion), unsafe.Offsetof(r.refCon), unsafe.Sizeof(r); a != 24 || b != 32 || n != 40 {
+		t.Errorf("completionProc at %d, completionRefCon at %d, size %d; want 24, 32, 40", a, b, n)
 	}
 }

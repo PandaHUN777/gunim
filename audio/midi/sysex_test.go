@@ -44,20 +44,56 @@ func TestSendPartsSplitsAndTellsProgress(t *testing.T) {
 	}
 }
 
-func TestSendPartsPausesBetweenParts(t *testing.T) {
-	var gaps []time.Duration
-	defer func(f func(context.Context, time.Duration) error) { gapWait = f }(gapWait)
-	gapWait = func(_ context.Context, d time.Duration) error {
-		gaps = append(gaps, d)
-		return nil
+// fakeClock stands in for sysexAfter. It notes each wait asked for, and answers each with the channel fire
+// gives, which is closed at once where fire is nil.
+type fakeClock struct {
+	waits []time.Duration
+	fire  func(d time.Duration) <-chan time.Time
+}
+
+func useFakeClock(t *testing.T, fire func(time.Duration) <-chan time.Time) *fakeClock {
+	t.Helper()
+	c := &fakeClock{fire: fire}
+	was := sysexAfter
+	sysexAfter = func(d time.Duration) <-chan time.Time {
+		c.waits = append(c.waits, d)
+		if c.fire != nil {
+			return c.fire(d)
+		}
+		ch := make(chan time.Time)
+		close(ch)
+		return ch
 	}
+	t.Cleanup(func() { sysexAfter = was })
+	return c
+}
+
+func TestSendPartsPausesBetweenParts(t *testing.T) {
+	c := useFakeClock(t, nil)
 	var p parts
 	opt := SysexOptions{Part: 4, Gap: 5 * time.Millisecond, Progress: func(int, int) {}}
 	if err := sendParts(context.Background(), make([]byte, 10), opt, p.send); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.got) != 3 || !slices.Equal(gaps, []time.Duration{opt.Gap, opt.Gap}) {
-		t.Errorf("%d parts and gaps %v, want 3 parts with a gap between each two", len(p.got), gaps)
+	if len(p.got) != 3 || !slices.Equal(c.waits, []time.Duration{opt.Gap, opt.Gap}) {
+		t.Errorf("%d parts and gaps %v, want 3 parts with a gap between each two", len(p.got), c.waits)
+	}
+}
+
+func TestAPartTheSystemNeverAnswersTimesOut(t *testing.T) {
+	c := useFakeClock(t, nil)
+	err := awaitPart(context.Background(), make(chan struct{}), 100)
+	if !errors.Is(err, ErrSysexTimeout) {
+		t.Errorf("got %v, want ErrSysexTimeout", err)
+	}
+	if want := []time.Duration{partTime(100) + sysexGrace}; !slices.Equal(c.waits, want) {
+		t.Errorf("waited %v, want %v", c.waits, want)
+	}
+	done := make(chan struct{})
+	close(done)
+	useFakeClock(t, func(time.Duration) <-chan time.Time { return nil })
+	if err := awaitPart(context.Background(), done, 100); err != nil {
+		t.Errorf("a part answered says %v", err)
 	}
 }
 

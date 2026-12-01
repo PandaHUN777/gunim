@@ -332,26 +332,33 @@ func (o *Out) endNotes() error {
 
 // Close lets go of messages yet to leave, lets go of the notes left
 // sounding as [Out.NotesOff] does, and closes o. It stops a sysex
-// [Out.SendSysex] sends, and waits until that has returned.
+// [Out.SendSysex] sends, and waits until that has returned. Called from
+// SendSysex's Progress, it returns at once, and SendSysex closes o as it
+// returns.
 func (o *Out) Close() error {
 	e := o.state.Swap(&ErrClosed)
 	if e != nil && errors.Is(*e, ErrClosed) {
 		return nil
 	}
-	o.stopSysex()
 	open.mu.Lock()
 	delete(open.outs, o)
 	open.mu.Unlock()
-	var err error
-	if e == nil {
-		err = errors.Join(o.sys.cancel(o), o.endNotes())
+	shut := func() error {
+		var err error
+		if e == nil {
+			err = errors.Join(o.sys.cancel(o), o.endNotes())
+		}
+		return errors.Join(err, o.sys.close(o))
 	}
-	return errors.Join(err, o.sys.close(o))
+	if o.stopSysex(shut) {
+		return nil
+	}
+	return shut()
 }
 
 func (o *Out) gone() { //nolint:unused // Likewise.
 	if o.state.CompareAndSwap(nil, &ErrGone) {
-		o.stopSysex()
+		o.stopSysex(nil)
 		o.sys.gone(o)
 	}
 }

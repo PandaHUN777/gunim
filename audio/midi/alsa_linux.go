@@ -591,8 +591,12 @@ var (
 )
 
 // sendSysex sends b in parts. Each part is followed by an echo event to the client's own port, which comes back
-// once the sequencer has handed the part on. seq.mu is held for each part alone.
+// once the sequencer has handed the part on. seq.mu is held for each part alone. A Gap of 0 paces the parts at
+// the speed of a DIN cable, as the kernel drops what overflows a device's output buffer.
 func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptions) error {
+	if opt.Gap == 0 {
+		opt.Gap = partTime(opt.Part)
+	}
 	back := make(chan struct{}, 1)
 	return sendParts(ctx, b, opt, func(ctx context.Context, part []byte) error {
 		id := echoNext.Add(1)
@@ -601,12 +605,7 @@ func (s *outSys) sendSysex(ctx context.Context, o *Out, b []byte, opt SysexOptio
 		if err := s.sendPart(o, part, id); err != nil {
 			return err
 		}
-		select {
-		case <-back:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return awaitPart(ctx, back, len(part))
 	})
 }
 

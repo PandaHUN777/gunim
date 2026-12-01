@@ -225,6 +225,7 @@ type outSys struct {
 	mu    sync.Mutex // held over each message out
 	hdr   midiHdr
 	sysex []byte
+	stuck []byte     // the bytes of a sysex WinMM never handed back, which it may still read
 	args  [2]uintptr // midiOutShortMsg's, made once
 }
 
@@ -315,7 +316,7 @@ func (s *outSys) send(o *Out, at time.Time, m Message) error {
 	case now:
 		err = s.write(m)
 		if e, ok := err.(*mmError); ok && e.gone() { //nolint:errorlint // write returns it bare
-			o.gone()
+			go o.gone()
 			return ErrGone
 		}
 		return err
@@ -339,6 +340,9 @@ func (s *outSys) writeDevice(m Message) error {
 		}
 		return nil
 	}
+	if s.stuck != nil {
+		return ErrSysexTimeout
+	}
 	s.sysex = m.AppendTo(s.sysex[:0])
 	return s.long(context.Background(), s.sysex)
 }
@@ -361,9 +365,11 @@ func (s *outSys) writePart(ctx context.Context, b []byte) error {
 	return s.long(ctx, b)
 }
 
-// long sends b with midiOutLongMsg, held by s.mu, and waits until WinMM marks it done. Once ctx is done it
-// resets the device, which hands the header back.
+// long sends b with midiOutLongMsg, held by s.mu, and waits until WinMM marks it done.
 func (s *outSys) long(ctx context.Context, b []byte) error {
+	if s.stuck != nil {
+		return ErrSysexTimeout
+	}
 	s.hdr = midiHdr{data: &b[0], bufferLength: uint32(len(b))}
 	hdr, size := uintptr(unsafe.Pointer(&s.hdr)), unsafe.Sizeof(s.hdr)
 	if err := mm("midiOutPrepareHeader", call(procMidiOutPrepareHeader, s.h, hdr, size)); err != nil {
@@ -371,17 +377,35 @@ func (s *outSys) long(ctx context.Context, b []byte) error {
 	}
 	err := mm("midiOutLongMsg", call(procMidiOutLongMsg, s.h, hdr, size))
 	if err == nil {
-		reset := false
-		for atomic.LoadUint32(&s.hdr.flags)&mhdrDone == 0 {
-			if !reset && ctx.Err() != nil {
-				call(procMidiOutReset, s.h)
-				reset, err = true, ctx.Err()
-			}
-			time.Sleep(time.Millisecond)
+		if err = s.waitDone(ctx, len(b)); errors.Is(err, ErrSysexTimeout) {
+			// WinMM still holds the header, and may yet read b.
+			s.stuck = b
+			return err
 		}
 	}
 	call(procMidiOutUnprepareHdr, s.h, hdr, size)
 	runtime.KeepAlive(b)
+	return err
+}
+
+// waitDone waits until WinMM marks s.hdr, of n bytes, done. Once ctx is done it resets the device, which hands
+// the header back. It returns ErrSysexTimeout where WinMM has not, well past the time the part should take.
+func (s *outSys) waitDone(ctx context.Context, n int) error {
+	overdue := sysexAfter(partTime(n) + sysexGrace)
+	var err error
+	for atomic.LoadUint32(&s.hdr.flags)&mhdrDone == 0 {
+		select {
+		case <-overdue:
+			return ErrSysexTimeout
+		default:
+		}
+		if err == nil && ctx.Err() != nil {
+			call(procMidiOutReset, s.h)
+			err = ctx.Err()
+			overdue = sysexAfter(sysexGrace)
+		}
+		time.Sleep(time.Millisecond)
+	}
 	return err
 }
 
