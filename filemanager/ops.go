@@ -230,6 +230,10 @@ type runner struct {
 	// fl, where the file system is a Spreader, is the small files the
 	// operation has going at once.
 	fl *flight
+	// emptied is the folders a delete has emptied, to be removed, and
+	// folders counts those it has read and not yet removed.
+	emptied []*goneDir
+	folders int
 }
 
 // runJob runs j, stopping at the first error, and returns what it did.
@@ -1139,37 +1143,106 @@ func (r *runner) removeTree(path string, done *int) error {
 	return r.removeAs(path, realDir(info), done)
 }
 
-// removeAs is removeTree for path, a folder where dir is set. A file goes
-// alongside others where the file system is a Spreader, and a folder
-// once what it held has gone.
+// removeAs is removeTree for path, a folder where dir is set. Files go
+// alongside others where the file system is a Spreader, and each folder
+// once what it held has gone, while the rest goes on.
 func (r *runner) removeAs(path string, dir bool, done *int) error {
-	if err := r.ctx.Err(); err != nil {
+	if err := r.removeIn(path, dir, done, nil); err != nil {
 		return err
 	}
-	fsys := r.env.fs
-	show := fsys.Paths().Show(path)
-	if dir {
-		kids, err := r.readDir(path)
-		if err != nil {
-			return fmt.Errorf("reading %s: %w", show, err)
+	for r.folders > 0 {
+		if err := r.removeEmptied(done); err != nil {
+			return err
 		}
-		for _, k := range kids {
-			if err := r.removeAs(fsys.Paths().Join(path, k.Name()), k.IsDir(), done); err != nil {
-				return err
-			}
+		if r.folders == 0 {
+			break
 		}
 		if err := r.land(); err != nil {
 			return err
 		}
+		if len(r.emptied) == 0 {
+			return fmt.Errorf("deleting %s: %d folders were left waiting", r.env.fs.Paths().Show(path), r.folders)
+		}
 	}
-	r.p.current = path
+	return nil
+}
+
+// goneDir is a folder being deleted: how many of its items are still
+// there, and the folder it is in.
+type goneDir struct {
+	path string
+	left int
+	in   *goneDir
+}
+
+// gone counts one item of d as gone, and d as emptied once it holds no
+// more.
+func (r *runner) gone(d *goneDir) {
+	if d == nil {
+		return
+	}
+	d.left--
+	if d.left == 0 {
+		r.emptied = append(r.emptied, d)
+	}
+}
+
+// removeIn starts deleting path, in the folder in. A folder is read and
+// its items started on, and the folder itself is left for removeEmptied.
+func (r *runner) removeIn(path string, dir bool, done *int, in *goneDir) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	fsys := r.env.fs
+	if !dir {
+		r.p.current = path
+		return r.flyRemove(path, done, in)
+	}
+	kids, err := r.readDir(path)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", fsys.Paths().Show(path), err)
+	}
+	d := &goneDir{path: path, left: len(kids), in: in}
+	r.folders++
+	if len(kids) == 0 {
+		r.emptied = append(r.emptied, d)
+	}
+	for _, k := range kids {
+		if err := r.removeIn(fsys.Paths().Join(path, k.Name()), k.IsDir(), done, d); err != nil {
+			return err
+		}
+		if err := r.removeEmptied(done); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// removeEmptied starts removing the folders emptied so far.
+func (r *runner) removeEmptied(done *int) error {
+	for len(r.emptied) > 0 {
+		d := r.emptied[0]
+		r.emptied = r.emptied[1:]
+		r.folders--
+		r.p.current = d.path
+		if err := r.flyRemove(d.path, done, d.in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// flyRemove removes path, a file or an empty folder, and counts it gone
+// from the folder in once it has.
+func (r *runner) flyRemove(path string, done *int, in *goneDir) error {
 	return r.fly(func(context.Context) error {
-		if err := fsys.Remove(path); err != nil {
-			return fmt.Errorf("deleting %s: %w", show, err)
+		if err := r.env.fs.Remove(path); err != nil {
+			return fmt.Errorf("deleting %s: %w", r.env.fs.Paths().Show(path), err)
 		}
 		return nil
 	}, func() {
 		*done++
+		r.gone(in)
 		r.tell(false)
 	})
 }

@@ -34,6 +34,8 @@ type slowFS struct {
 	mu        sync.Mutex
 	on, most  int
 	readFroms int
+	// removing counts the Removes waiting now, and mostRemoving the most that waited at once.
+	removing, mostRemoving int
 }
 
 func newSlowFS(delay time.Duration) *slowFS {
@@ -122,6 +124,15 @@ func (s *slowFS) Rename(from, to string) error {
 }
 
 func (s *slowFS) Remove(path string) error {
+	s.mu.Lock()
+	s.removing++
+	s.mostRemoving = max(s.mostRemoving, s.removing)
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.removing--
+		s.mu.Unlock()
+	}()
 	s.wait()
 	return s.FS.Remove(path)
 }
@@ -295,6 +306,35 @@ func TestADeleteOnASpreaderRemovesEverything(t *testing.T) {
 	}
 	if slow.mostAtOnce() < 8 {
 		t.Fatalf("at most %d calls were on their way at once", slow.mostAtOnce())
+	}
+}
+
+// A delete on a Spreader removes the files of many folders at once, and each folder once it is empty.
+func TestADeleteOnASpreaderRemovesManyFoldersAtOnce(t *testing.T) {
+	root := t.TempDir()
+	spec := make([]string, 0, 64)
+	for i := range 32 {
+		spec = append(spec, fmt.Sprintf("src/d%02d/in/", i), fmt.Sprintf("src/d%02d/f.txt", i))
+	}
+	tree(t, root, spec...)
+	slow := newSlowFS(5 * time.Millisecond)
+	var last progress
+	e := slowEnv(root, slow, answer{}, nil)
+	e.report = func(p progress) { last = p }
+	if _, err := runJob(context.Background(), job{kind: OpDelete, srcs: []string{at(root, "src")}}, e); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, root); len(got) != 0 {
+		t.Fatalf("after the delete the folder holds %v", got)
+	}
+	if want := 1 + 32*3; last.items != want || last.itemsTotal != want {
+		t.Fatalf("the last progress was %+v, want %d of %d items", last, want, want)
+	}
+	slow.mu.Lock()
+	most := slow.mostRemoving
+	slow.mu.Unlock()
+	if most < 8 {
+		t.Fatalf("at most %d removes were on their way at once", most)
 	}
 }
 
