@@ -91,6 +91,8 @@
 //     library it loads, and Dir, where it all goes.
 //   - What it offers: FileTypes, Autostart, NoDesktop and Desktop, and
 //     Choices of the program's own, whose answers reach Installed.
+//   - What it registers with no offer: Schemes, the kinds of link the
+//     program opens, as kakel:// links.
 //   - What it does: the hooks Installed, Uninstalling and Quit, and
 //     Data, the folders an uninstall offers to take too.
 //   - How it keeps up to date: Updates, any [Source]; UpdateMode, the

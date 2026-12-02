@@ -230,10 +230,23 @@ func TestCheckApp(t *testing.T) {
 		{Name: "x", ID: "a/b"},
 		{Name: "x", FileTypes: []FileType{{Exts: []string{"album"}}}},
 		{Name: "x", Choices: []Choice{{Key: PickDesktop}}},
+		{Name: "x", Schemes: []Scheme{{Name: ""}}},
+		{Name: "x", Schemes: []Scheme{{Name: "Kakel"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "1kakel"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "ka kel"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "kakel"}, {Name: "kakel"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "https"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "file"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "javascript"}}},
+		{Name: "x", Schemes: []Scheme{{Name: "ms-settings"}}},
 	} {
 		if err := bad.check(); err == nil {
 			t.Errorf("%+v passed", bad)
 		}
+	}
+	good := App{Name: "x", Schemes: []Scheme{{Name: "kakel"}, {Name: "web+x-1.2"}}}
+	if err := good.check(); err != nil {
+		t.Errorf("%+v: %v", good, err)
 	}
 }
 

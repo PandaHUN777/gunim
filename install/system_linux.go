@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -178,12 +179,16 @@ func register(a *App, in Installation) error {
 	} else if ownTypes(a, p.mime) {
 		_ = os.Remove(p.mime)
 	}
-	if err := write(p.app, desktopFile(a, in.Exe, icon, nil, types), 0o644); err != nil {
+	field := ""
+	if len(types) > 0 {
+		field = "%F"
+	}
+	if err := write(p.app, desktopFile(a, in.Exe, icon, nil, field, types), 0o644); err != nil {
 		return fmt.Errorf("write the desktop file: %w", err)
 	}
 	if in.Chose(PickDesktop) {
 		if fi, err := os.Stat(filepath.Dir(p.desk)); err == nil && fi.IsDir() {
-			if err := write(p.desk, desktopFile(a, in.Exe, icon, nil, nil), 0o755); err != nil {
+			if err := write(p.desk, desktopFile(a, in.Exe, icon, nil, "", nil), 0o755); err != nil {
 				return fmt.Errorf("put %s on the desktop: %w", a.Name, err)
 			}
 			// GNOME runs a desktop file on the desktop only once it is
@@ -196,11 +201,14 @@ func register(a *App, in Installation) error {
 		_ = os.Remove(p.desk)
 	}
 	if a.Autostart != nil && in.Chose(PickAutostart) {
-		if err := write(p.autostart, desktopFile(a, in.Exe, icon, a.Autostart.Args, nil), 0o644); err != nil {
+		if err := write(p.autostart, desktopFile(a, in.Exe, icon, a.Autostart.Args, "", nil), 0o644); err != nil {
 			return fmt.Errorf("start %s with the session: %w", a.Name, err)
 		}
 	} else if launches(a, in, p.autostart) {
 		_ = os.Remove(p.autostart)
+	}
+	if err := writeSchemes(a, in, p, icon); err != nil {
+		return err
 	}
 	refresh(p)
 	for _, t := range a.FileTypes {
@@ -210,7 +218,174 @@ func register(a *App, in Installation) error {
 			}
 		}
 	}
+	for _, sc := range a.Schemes {
+		claimScheme(filepath.Base(schemeFile(a, p, sc.Name)), schemeMIME(sc.Name))
+	}
 	return nil
+}
+
+// schemeFile is the desktop file that opens links of scheme name: one
+// of its own beside the program's, as it starts the program with the
+// scheme's Args, and is not shown among the applications.
+func schemeFile(a *App, p places, name string) string {
+	return filepath.Join(p.apps, a.id()+"-"+name+"-link.desktop")
+}
+
+// schemeMIME is the media type the desktop knows links of scheme name
+// by.
+func schemeMIME(name string) string { return "x-scheme-handler/" + name }
+
+// writeSchemes writes the desktop file of each of a's schemes, and
+// takes away those of the program's no longer in a.Schemes.
+func writeSchemes(a *App, in Installation, p places, icon string) error {
+	want := map[string]bool{}
+	for _, sc := range a.Schemes {
+		f := schemeFile(a, p, sc.Name)
+		want[f] = true
+		file := desktopFile(a, in.Exe, icon, sc.Args, "%u", []string{schemeMIME(sc.Name)})
+		file = append(file, "NoDisplay=true\n"...)
+		if err := write(f, file, 0o644); err != nil {
+			return fmt.Errorf("register %s: links: %w", sc.Name, err)
+		}
+	}
+	var gone []string
+	for _, f := range ownSchemeFiles(a, in, p) {
+		if !want[f] {
+			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			gone = append(gone, filepath.Base(f))
+		}
+	}
+	forgetDefaults(gone...)
+	return nil
+}
+
+// ownSchemeFiles are the desktop files for links that start the
+// program of install in.
+func ownSchemeFiles(a *App, in Installation, p places) []string {
+	found, _ := filepath.Glob(filepath.Join(p.apps, a.id()+"-*-link.desktop"))
+	var out []string
+	for _, f := range found {
+		if launches(a, in, f) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// claimScheme makes the desktop file desk the one that opens links of
+// media type mime, through xdg-mime, or, without it, in the user's
+// mimeapps.list as xdg-mime writes it: only while no program is, or
+// desk is already, so a program the user picked since keeps them.
+func claimScheme(desk, mime string) {
+	xdg, err := exec.LookPath("xdg-mime")
+	if err != nil {
+		xdg = ""
+	}
+	c, err := configHome()
+	if err != nil {
+		return
+	}
+	path := filepath.Join(c, "mimeapps.list")
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	// xdg-mime knows more places than mimeapps.list, but a query that
+	// fails or says nothing falls back to the list.
+	now := mimeDefault(string(raw), mime)
+	if xdg != "" {
+		if out, ok := toolOutput(xdg, "query", "default", mime); ok && strings.TrimSpace(out) != "" {
+			now = strings.TrimSpace(out)
+		}
+	}
+	if now != "" && now != desk {
+		return
+	}
+	if xdg != "" {
+		runTool(xdg, "default", desk, mime)
+		return
+	}
+	_ = writeConfig(path, []byte(setMimeDefault(string(raw), mime, desk)))
+}
+
+// mimeDefault is the first desktop file the [Default Applications]
+// group of the mimeapps.list list names for mime, or "".
+func mimeDefault(list, mime string) string {
+	group := false
+	for _, line := range strings.Split(list, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") {
+			group = t == "[Default Applications]"
+			continue
+		}
+		key, value, ok := strings.Cut(t, "=")
+		if !group || !ok || strings.TrimSpace(key) != mime {
+			continue
+		}
+		for _, e := range strings.Split(value, ";") {
+			if e = strings.TrimSpace(e); e != "" {
+				return e
+			}
+		}
+	}
+	return ""
+}
+
+// writeConfig writes data to the user's settings file at path: where
+// path is a link, as to a folder of the user's settings kept apart, to
+// the file it leads to, and with the mode that file has.
+func writeConfig(path string, data []byte) error {
+	mode := os.FileMode(0o644)
+	if to, err := filepath.EvalSymlinks(path); err == nil {
+		path = to
+		if fi, err := os.Stat(to); err == nil {
+			mode = fi.Mode().Perm()
+		}
+	}
+	return write(path, data, mode)
+}
+
+// setMimeDefault is the mimeapps.list list with desk the default for
+// mime, in its [Default Applications] group, made where it is missing.
+func setMimeDefault(list, mime, desk string) string {
+	lines := strings.Split(strings.TrimRight(list, "\n"), "\n")
+	if list == "" {
+		lines = nil
+	}
+	group, at := false, -1
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") {
+			if group {
+				break
+			}
+			group = t == "[Default Applications]"
+			if group {
+				at = i + 1
+			}
+			continue
+		}
+		if !group {
+			continue
+		}
+		at = i + 1
+		if key, _, ok := strings.Cut(t, "="); ok && strings.TrimSpace(key) == mime {
+			lines[i] = mime + "=" + desk + ";"
+			return strings.Join(lines, "\n") + "\n"
+		}
+	}
+	entry := mime + "=" + desk + ";"
+	if at < 0 {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "[Default Applications]", entry)
+	} else {
+		lines = append(lines[:at], append([]string{entry}, lines[at:]...)...)
+	}
+	return strings.Join(lines, "\n") + "\n"
 }
 
 // detect reads what an install that kept no record of itself has on
@@ -246,6 +421,11 @@ func unregister(a *App, in Installation) error {
 			drop = append(drop, f)
 		}
 	}
+	var links []string
+	for _, f := range ownSchemeFiles(a, in, p) {
+		drop = append(drop, f)
+		links = append(links, filepath.Base(f))
+	}
 	app := launches(a, in, p.app)
 	if app {
 		drop = append(drop, p.app, p.icon)
@@ -264,8 +444,9 @@ func unregister(a *App, in Installation) error {
 		_ = os.Remove(p.link)
 	}
 	if app {
-		forgetDefaults(a)
+		links = append(links, a.id()+".desktop")
 	}
+	forgetDefaults(links...)
 	refresh(p)
 	return nil
 }
@@ -331,10 +512,13 @@ func linkTarget(at, to string) string {
 	return filepath.Join(filepath.Dir(at), to)
 }
 
-// forgetDefaults takes the program's desktop file out of the user's
-// mimeapps.list, where xdg-mime named it the one to open its kinds of
-// file, so nothing is left pointing at a program that is gone.
-func forgetDefaults(a *App) {
+// forgetDefaults takes the desktop files desks out of the user's
+// mimeapps.list, where xdg-mime named them the ones to open kinds of
+// file or links, so nothing is left pointing at a program that is gone.
+func forgetDefaults(desks ...string) {
+	if len(desks) == 0 {
+		return
+	}
 	c, err := configHome()
 	if err != nil {
 		return
@@ -344,20 +528,27 @@ func forgetDefaults(a *App) {
 	if err != nil {
 		return
 	}
-	desk := a.id() + ".desktop"
 	var out []string
 	changed := false
 	for _, line := range strings.Split(string(raw), "\n") {
 		key, value, ok := strings.Cut(line, "=")
-		if !ok || !strings.Contains(value, desk) || strings.HasPrefix(strings.TrimSpace(line), "[") {
+		if !ok || strings.HasPrefix(strings.TrimSpace(line), "[") {
 			out = append(out, line)
 			continue
 		}
 		var keep []string
+		dropped := false
 		for _, e := range strings.Split(value, ";") {
-			if e = strings.TrimSpace(e); e != "" && e != desk {
+			switch e = strings.TrimSpace(e); {
+			case slices.Contains(desks, e):
+				dropped = true
+			case e != "":
 				keep = append(keep, e)
 			}
+		}
+		if !dropped {
+			out = append(out, line)
+			continue
 		}
 		changed = true
 		if len(keep) > 0 {
@@ -365,7 +556,7 @@ func forgetDefaults(a *App) {
 		}
 	}
 	if changed {
-		_ = writeFile(path, []byte(strings.Join(out, "\n")), 0o644)
+		_ = writeConfig(path, []byte(strings.Join(out, "\n")))
 	}
 }
 
@@ -442,8 +633,9 @@ func xmlText(s string) string {
 }
 
 // desktopFile is a desktop file for the program at exe, started with
-// args, opening the kinds of file types.
-func desktopFile(a *App, exe, icon string, args, types []string) []byte {
+// args and then field, the Exec line's field code, as "%F", or none
+// when empty, opening the kinds of file or links types.
+func desktopFile(a *App, exe, icon string, args []string, field string, types []string) []byte {
 	var b strings.Builder
 	b.WriteString("[Desktop Entry]\nType=Application\n")
 	b.WriteString("Name=" + oneLine(a.Name) + "\n")
@@ -454,8 +646,8 @@ func desktopFile(a *App, exe, icon string, args, types []string) []byte {
 	for _, arg := range args {
 		b.WriteString(" " + execArg(arg))
 	}
-	if len(types) > 0 {
-		b.WriteString(" %F")
+	if field != "" {
+		b.WriteString(" " + field)
 	}
 	b.WriteString("\n")
 	if icon != "" {
@@ -649,6 +841,15 @@ func runTool(name string, args ...string) {
 	ctx, cancel := context.WithTimeout(context.Background(), toolWait)
 	defer cancel()
 	_ = exec.CommandContext(ctx, name, args...).Run()
+}
+
+// toolOutput runs one of those tools and is what it printed, and
+// false when it failed.
+func toolOutput(name string, args ...string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), toolWait)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	return string(out), err == nil
 }
 
 // launch starts the program at exe with args, on its own, with env
