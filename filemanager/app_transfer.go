@@ -81,6 +81,15 @@ func lastName(path string) string {
 // is told once every one has ended, and whether every one went well, on
 // the goroutine of the one that ended last.
 func (a *app) transfer(from string, ps PathStyle, paths []string, to, into string, move bool, ended func(ok bool)) {
+	if from != to && (sandboxedFS(from) || a.sandboxed()) {
+		// What a sandboxed window shows goes out by Download alone, and
+		// what comes in to one comes as an upload.
+		a.fail(keptHint + ".")
+		if ended != nil {
+			ended(false)
+		}
+		return
+	}
 	if to == a.fs.ID() {
 		if at := a.archiveOf(into, true); at != "" {
 			a.refuseArchive(at)

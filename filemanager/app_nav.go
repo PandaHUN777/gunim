@@ -233,7 +233,7 @@ func (a *app) navCommand(name string) bool {
 		}
 		a.openFiles(files)
 	case CmdSystemIcons:
-		if !iconsHere {
+		if !iconsHere || a.sandboxed() {
 			break
 		}
 		on := !a.systemIconsOn()

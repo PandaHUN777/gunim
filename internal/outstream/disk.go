@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"math/rand/v2"
 	"os"
 	"path"
@@ -23,11 +24,30 @@ const mark = ".gunim-part-"
 // the file's own may be as long as a name can be.
 func part() string { return fmt.Sprintf("%s%016x", mark, rand.Uint64()) }
 
-// disk is a file on the device's own disk, as it is written.
+// disk is a file on the device's own disk, as it is written. dir is
+// the folder it is kept in, and untrusted says it is marked as from a
+// place not trusted once it is whole.
 type disk struct {
 	*Writer
 	name, place string
 	made        bool
+	dir         string
+	untrusted   bool
+}
+
+// Close implements [driver.SavedFile], marking a file not trusted once it
+// is whole. The mark is a warning for later, so a failure to write it
+// is logged, and the file is kept.
+func (d *disk) Close() error {
+	if err := d.Writer.Close(); err != nil {
+		return err
+	}
+	if d.untrusted {
+		if err := markUntrusted(filepath.Join(d.dir, d.Name())); err != nil {
+			log.Printf("gunim: marking %s as downloaded: %v", d.Name(), err)
+		}
+	}
+	return nil
 }
 
 // Name implements [driver.SavedFile], as Place and Made do.
@@ -135,7 +155,16 @@ func Save(p string) driver.SavedFile {
 		},
 		rename: os.Rename, remove: os.Remove,
 	}
-	return &disk{Writer: New(fi.target(place, p, nil)), name: name, place: place, made: made}
+	return &disk{Writer: New(fi.target(place, p, nil)), name: name, place: place, made: made, dir: filepath.Dir(p)}
+}
+
+// SaveUntrusted is [Save] for a file from a place not trusted, as the
+// internet: on Windows it is marked so once it is whole, with the
+// Zone.Identifier a browser gives a download.
+func SaveUntrusted(p string) driver.SavedFile {
+	d, _ := Save(p).(*disk)
+	d.untrusted = true
+	return d
 }
 
 // follow returns where the links at p lead, to a file or to where one may

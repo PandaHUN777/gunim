@@ -138,6 +138,20 @@ type Options struct {
 	// asks for it. [Window.SetReadOnly] changes it while the window is
 	// open.
 	ReadOnly bool
+	// Sandboxed is for a far file system that is not trusted, as a
+	// guest's view of another person's share: the window behaves as it
+	// does in a page in a browser. Download and Upload are offered, and go
+	// through the system's save and file dialogs, a piece at a time, and
+	// files dropped from this computer are uploaded as Upload does. A file
+	// opens only in the window's own viewer. Nothing hands a file of the
+	// window to this computer's programs or its file manager: no Open
+	// with, no Show in system file manager, no dragging out, no new window
+	// and no icons of the system's. Its items go to no other file system
+	// through the window, a drop or a paste in another, in any hub, and
+	// Transfer is not used: files of this computer come in as Upload's do.
+	// ReadOnly dims Upload, and refuses it. ItemActions and PlaceMenu stay
+	// the program's to keep safe: the window runs what they give.
+	Sandboxed bool
 	// Memory, when above zero, is about the most the window's pictures
 	// take: the thumbnails, and one picture at a time read and decoded for
 	// a thumbnail, the preview or the viewer, which is refused where it
@@ -269,6 +283,9 @@ type app struct {
 	// opts are the options the window opened with, which a window it
 	// opens takes too.
 	opts Options
+	// sandboxIDs are the file systems a sandboxed window showed, as
+	// markSandboxed counted them.
+	sandboxIDs map[string]bool
 	// hub is the windows of the process, win the handle of this one,
 	// and dnd what drops need.
 	hub *Hub
@@ -365,6 +382,7 @@ func launch(ctx context.Context, c gunim.Client, o Options, h *Hub) (*app, error
 func (a *app) join(h *Hub, w *Window) {
 	a.hub = joinHub(a, h)
 	a.fs = a.archived(a.fs)
+	a.markSandboxed()
 	a.win = w
 	w.a = a
 	a.publishClip()
@@ -413,14 +431,18 @@ func newApp(ctx context.Context, c screen, o Options) (*app, error) {
 	a.shell = Shell{Light: a.prefs.Light, ShowHidden: a.prefs.ShowHidden, ShowPreview: !a.prefs.HidePreview,
 		SystemIcons: a.systemIconsOn(),
 		Sidebar:     a.prefs.Sidebar, FS: a.fs.ID(), Paths: a.ps, NoTrash: tr == nil, NoTrashCan: !canOpen(tr),
-		Transfers: o.Transfer != nil, PlaceMenu: o.PlaceMenu != nil, Actions: o.ItemActions, Name: o.Name, UploadEdited: a.prefs.UploadEdited,
-		ReadOnly: o.ReadOnly, Browser: inBrowser || o.browser, Top: a.top.path, TopName: a.top.name}
+		Transfers: o.Transfer != nil && !a.sandboxed(), PlaceMenu: o.PlaceMenu != nil, Actions: o.ItemActions, Name: o.Name, UploadEdited: a.prefs.UploadEdited,
+		ReadOnly: o.ReadOnly, Browser: a.sandboxed(), Top: a.top.path, TopName: a.top.name}
 	a.shell.Where, a.shell.Fetches = a.where(), a.fetches()
 	a.shell.OpenWith = a.openWithOn()
 	a.nav.sort, a.nav.desc = a.prefs.Sort, a.prefs.Desc
 	a.tree.on = a.prefs.DeepFilter
 	return a, nil
 }
+
+// sandboxed reports whether the window behaves as a page in a browser:
+// in one, or asked to on a desktop, as [Options.Sandboxed] says.
+func (a *app) sandboxed() bool { return inBrowser || a.opts.browser || a.opts.Sandboxed }
 
 // startup fills the window once the browser is mounted.
 func (a *app) startup(o Options) {
@@ -684,6 +706,7 @@ func (a *app) stopAll() {
 	a.usage.stop()
 	a.bin.end()
 	a.hub.leave(a)
+	a.unmarkSandboxed()
 	close(a.stopped)
 	a.ops.wg.Wait()
 }

@@ -100,6 +100,10 @@ func (a *app) dropFiles(v DropFiles) {
 		v.Copy = true
 	}
 	if v.FS != a.fs.ID() || v.To != a.fs.ID() {
+		if v.FS != v.To && (sandboxedFS(v.FS) || a.sandboxed()) {
+			a.fail(keptHint + ".")
+			return
+		}
 		if a.opts.Transfer == nil {
 			a.fail("Items cannot go between file systems yet.")
 			return
@@ -316,6 +320,10 @@ func volumeName(fsys FS, path string) (string, error) {
 // for one that can open its files there. Where neither can, it says so,
 // and ok is false.
 func (a *app) systemOpen() (open func(path string) error, ok bool) {
+	if a.sandboxed() {
+		a.fail("Files here open only in this window.")
+		return nil, false
+	}
 	if a.fs.ID() == "" {
 		return a.c.Open, true
 	}
@@ -329,6 +337,10 @@ func (a *app) systemOpen() (open func(path string) error, ok bool) {
 // systemReveal returns what shows an item in the system's file manager,
 // as systemOpen does for opening it.
 func (a *app) systemReveal() (reveal func(path string) error, ok bool) {
+	if a.sandboxed() {
+		a.fail("Items here cannot show in this computer's file manager.")
+		return nil, false
+	}
 	if a.fs.ID() == "" {
 		if at := a.nav.archive; at != "" {
 			// What an archive holds shows as the archive.

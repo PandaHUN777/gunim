@@ -60,7 +60,7 @@ var (
 // openWithOn reports whether the window's files open with a program the
 // user picks: the computer's own files, and those fetched to it.
 func (a *app) openWithOn() bool {
-	return openWithWorks() && (a.fs.ID() == "" || a.fetches())
+	return openWithWorks() && !a.sandboxed() && (a.fs.ID() == "" || a.fetches())
 }
 
 // askedOpenWith finds the programs for the file at path, in the

@@ -258,6 +258,12 @@ func (a *app) pastedSystem(fsID, here string, sf systemFiles, err error) {
 		a.refuseArchive(at)
 		return
 	}
+	if len(sf.paths) > 0 && a.sandboxed() {
+		// Files of this computer go up as Upload's do, copied, as what
+		// was cut stays where it is.
+		a.uploadPaths(here, sf.paths)
+		return
+	}
 	if len(sf.paths) == 0 {
 		a.startOp(job{kind: OpCopy, srcs: sf.names, dest: here, outside: true, seq: sf.seq},
 			"Copying "+whatIn(a.ps, sf.names)+" to "+a.placeName(here))

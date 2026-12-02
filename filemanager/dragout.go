@@ -49,7 +49,7 @@ type treeFile struct {
 // quietly, as an operation that shows only once it takes a while, and
 // tells the window where the copies are, or why there are none.
 func (a *app) fetchForDrag(v DragFetch) {
-	if !a.fetches() || len(v.Paths) == 0 {
+	if a.sandboxed() || !a.fetches() || len(v.Paths) == 0 {
 		a.patch(DragFetched{ID: v.ID, Err: "Cannot drag out"})
 		return
 	}
