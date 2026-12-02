@@ -133,6 +133,9 @@ type dialog struct {
 	state  any
 	op     int
 	answer func(in gunim.Intent)
+	// over, when set, is what the dialog shows over, in place of the
+	// browser: the window's root, over a viewer that covers it.
+	over gunim.ID
 }
 
 // handleOps takes the intents about file operations and their dialogs.
@@ -1017,8 +1020,12 @@ func (a *app) mountDialog(d *dialog) {
 	// The dialog shows over the browser only, which in a pane leaves the
 	// rest of the window working. There it takes the keyboard only from
 	// the pane, as it comes; a window's takes it at once.
-	a.send(a.c.Mount(a.ids.browser(), d.id, d.view, d.state))
-	if a.pane == nil {
+	parent := a.ids.browser()
+	if d.over != "" {
+		parent = d.over
+	}
+	a.send(a.c.Mount(parent, d.id, d.view, d.state))
+	if a.pane == nil || d.over != "" {
 		a.send(a.c.Focus(d.id))
 	}
 }

@@ -72,7 +72,7 @@ func (a *app) iconKey(dir string, e entry) string {
 
 // systemIconsOn reports whether the window shows Windows' icons.
 func (a *app) systemIconsOn() bool {
-	return iconsHere && (a.prefs.SystemIcons == nil || *a.prefs.SystemIcons)
+	return iconsHere && !a.sandboxed() && (a.prefs.SystemIcons == nil || *a.prefs.SystemIcons)
 }
 
 // keyIcons names the icons of the entries es of the folder dir, when the

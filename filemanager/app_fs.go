@@ -42,6 +42,7 @@ func (a *app) showFS(fsys FS, dir string) {
 	// The counts go on, so the answers of the old index are dropped.
 	a.search = searchState{gen: a.search.gen + 1, seq: a.search.seq}
 	a.opts.FS, a.fs, a.ps = unwrapFS(fsys), a.archived(fsys), fsys.Paths()
+	a.markSandboxed()
 	a.trash, _ = optional[Trasher](fsys)
 	if a.topHere() {
 		a.trash = nil

@@ -444,12 +444,9 @@ func (r *runner) zipTreeAhead(zw *zipcrypt.Writer, src, skip string) error {
 	ahead, stop := r.readAhead(items)
 	defer stop()
 	for i, it := range items {
-		rel, err := ps.Rel(top, it.path)
+		rel, err := r.zipEntry(ps, top, it.path)
 		if err != nil {
-			return fmt.Errorf("reading %s: %w", ps.Show(it.path), err)
-		}
-		if ps.Sep() != "/" {
-			rel = strings.ReplaceAll(rel, ps.Sep(), "/")
+			return err
 		}
 		r.p.current = it.path
 		var body io.Reader
@@ -516,7 +513,7 @@ func (r *runner) readAhead(items []treeItem) (out []*ahead, stop func()) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				b, err := readFile(fsys, items[i].path)
+				b, err := r.readSmall(fsys, items[i].path, items[i].info.Size())
 				a.c <- fetched{b: b, err: err}
 			}()
 		}
@@ -525,6 +522,21 @@ func (r *runner) readAhead(items []treeItem) (out []*ahead, stop func()) {
 		cancel()
 		wg.Wait()
 	}
+}
+
+// readSmall reads the small file at path on fsys, of size bytes, which
+// stops a little past its size where r.capped says.
+func (r *runner) readSmall(fsys FS, path string, size int64) (b []byte, err error) {
+	f, err := fsys.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			b, err = nil, cerr
+		}
+	}()
+	return io.ReadAll(r.capped(f, path, size))
 }
 
 // bigWriter is out for a file of size bytes, or -1 where that is not known, on fsys. On a Spreader, a file of

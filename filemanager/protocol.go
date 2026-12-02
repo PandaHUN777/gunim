@@ -106,7 +106,8 @@ type Shell struct {
 	ReadOnly bool
 	// Browser says the window is a page in a browser, which has no
 	// programs to open files with, no other windows and no folders of
-	// the computer's: files come in by Upload and go out by Download.
+	// the computer's: files come in by Upload and go out by Download. A
+	// window on a desktop that is [Options.Sandboxed] is one too.
 	Browser bool
 	// Top is the folder the window keeps inside, and "" for none, and
 	// TopName what it is called.

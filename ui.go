@@ -1231,6 +1231,9 @@ func (c Client) SaveStream(ctx context.Context, o driver.SaveOptions) (driver.Sa
 			if err != nil || p == "" {
 				return nil, err
 			}
+			if o.Untrusted {
+				return outstream.SaveUntrusted(p), nil
+			}
 			return outstream.Save(p), nil
 		}
 	default:

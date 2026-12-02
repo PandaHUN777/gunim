@@ -74,6 +74,24 @@ func (a *app) followLink(url string) {
 		a.patch(Notice{Title: "Only web links open from here", Body: url, Kind: "info"})
 		return
 	}
+	if !a.sandboxed() || inBrowser {
+		a.openLink(url)
+		return
+	}
+	// A document of a far file system that is not trusted may word a
+	// link as anything: the dialog shows where it leads, in full. It shows
+	// over the text viewer the link was clicked in.
+	a.ops.tokens++
+	c := Confirm{Token: a.ops.tokens, Title: "Open this link?", Body: url, OK: "Open"}
+	a.showDialog(&dialog{view: "confirm", state: c, over: gunim.Root, answer: func(in gunim.Intent) {
+		if v, _ := in.(Confirmed); v.OK {
+			a.openLink(url)
+		}
+	}})
+}
+
+// openLink opens the web address url in the system's browser.
+func (a *app) openLink(url string) {
 	if err := a.c.OpenLink(url); err != nil {
 		a.fail("Opening " + url + ": " + err.Error())
 	}

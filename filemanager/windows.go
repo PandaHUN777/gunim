@@ -383,7 +383,12 @@ func (a *app) clipChanged() {
 	h.seq++
 	h.sysSeq = systemClip.seq()
 	c := clipboard{paths: slices.Clone(a.ops.clip), cut: a.ops.cut, fs: a.fs.ID(), ps: a.ps, seq: h.seq}
-	h.clips[c.fs], h.last = c, c
+	h.clips[c.fs] = c
+	if !a.sandboxed() {
+		// What a sandboxed window copies is pasted on its file system
+		// alone.
+		h.last = c
+	}
 	h.mu.Unlock()
 	a.syncClip()
 	h.others(a, func(o *app) { o.syncClip() })
@@ -425,7 +430,7 @@ func (a *app) syncClip() {
 func (a *app) takeClip(h *Hub) {
 	own := h.clips[a.fs.ID()]
 	a.ops.clip, a.ops.cut, a.ops.away = slices.Clone(own.paths), own.cut, clipboard{}
-	if a.opts.Transfer != nil && h.last.seq > 0 && h.last.fs != a.fs.ID() {
+	if a.opts.Transfer != nil && !a.sandboxed() && h.last.seq > 0 && h.last.fs != a.fs.ID() && !sandboxedFS(h.last.fs) {
 		a.ops.away = h.last
 		a.ops.away.paths = slices.Clone(h.last.paths)
 		a.ops.clip, a.ops.cut = nil, false
@@ -480,6 +485,10 @@ func (a *app) openWindowOn(dir, sel string) {
 	open := a.hub.open
 	if a.pane != nil && a.pane.host.Open != nil {
 		open = a.pane.host.Open
+	}
+	if a.sandboxed() {
+		// A page has no other window, and Ctrl+N asks for nothing it has.
+		return
 	}
 	if open == nil {
 		a.fail("Another window cannot open here.")

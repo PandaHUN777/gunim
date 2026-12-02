@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/driver"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/input"
@@ -369,5 +371,169 @@ func TestMemoryBoundsThePictures(t *testing.T) {
 	}
 	if _, _, err := memoryOf(64<<20).decodePicture(LocalFS(), path); err != nil {
 		t.Error(err)
+	}
+}
+
+// sandboxed turns a window on a desktop into one that behaves as a page
+// in a browser.
+func sandboxed(o *Options) { o.Sandboxed = true }
+
+// A sandboxed window on a desktop, over a far file system, offers
+// Download and Upload, and nothing that hands a file to this computer's
+// programs or its file manager: a file opens in the window's viewer, and
+// what would open it otherwise, show it, open another window or drag it
+// out does nothing.
+func TestASandboxedWindowHandsNothingToTheSystem(t *testing.T) {
+	h, _, l := newFetchHarness(t, func(o *Options) { onBareFS(o); sandboxed(o) }, "a.txt", "run.bat", "sub/")
+	if !h.a.shell.Browser || h.a.shell.SystemIcons || h.a.openWithOn() {
+		t.Fatalf("the shell is %+v, open with %v", h.a.shell, h.a.openWithOn())
+	}
+	cmds := readOnlyMenus(h)
+	for _, c := range []string{CmdDownload, CmdUpload} {
+		if _, ok := cmds[c]; !ok {
+			t.Errorf("the menus have no %s", c)
+		}
+	}
+	for _, c := range []string{CmdNewWindow, CmdReveal, CmdOpenSystem, CmdSystemIcons, CmdUploadAsk} {
+		if _, ok := cmds[c]; ok {
+			t.Errorf("the menus have %s", c)
+		}
+	}
+	for _, m := range h.a.shell.offered(rowItems) {
+		if m.cmd == localOpenWith || m.cmd == CmdOpenSystem || m.cmd == localOpenWindow || m.cmd == CmdReveal {
+			t.Errorf("the row menu has %s", m.cmd)
+		}
+	}
+	upload := func(b *browser) gunim.Node { return b.path.upload }
+	for i := range 10 {
+		if s := h.bounds(upload).Size(); s.W <= 0 || s.H <= 0 {
+			t.Fatalf("frame %d: the upload button is %v", i, s)
+		}
+	}
+
+	var opened atomic.Int32
+	h.a.hub.open = func(Options) error { opened.Add(1); return nil }
+	h.until("the rows arrive", func() bool { return len(h.shown()) == 3 })
+	h.activate("run.bat")
+	h.until("the viewer opens", func() bool { return h.a.reading.open || h.a.viewer.open })
+	h.pick("run.bat")
+	for _, c := range []string{CmdOpenSystem, CmdReveal, CmdNewWindow, CmdSystemIcons} {
+		h.do(Command{Name: c})
+	}
+	h.do(OpenWith{Path: filepath.Join(h.dir, "run.bat")})
+	h.do(OpenWindow{Path: filepath.Join(h.dir, "sub")})
+	h.do(DragFetch{ID: 1, Paths: []string{filepath.Join(h.dir, "run.bat")}})
+	h.a.fetchToOpen([]string{filepath.Join(h.dir, "run.bat")}, l.open)
+	h.frames(20)
+	l.mu.Lock()
+	gone := len(l.opened) + len(l.showed)
+	l.mu.Unlock()
+	if gone != 0 || opened.Load() != 0 || h.a.shell.SystemIcons || len(h.a.ops.running) != 0 {
+		t.Errorf("handed to the system %d times, opened %d windows, system icons %v, %d operations", gone, opened.Load(),
+			h.a.shell.SystemIcons, len(h.a.ops.running))
+	}
+	if _, err := (FileDrag{Paths: []string{"/x"}, kept: true}).ExportFiles(); !errors.Is(err, errKept) {
+		t.Errorf("a drag out gives %v", err)
+	}
+}
+
+// Through the system's dialogs, a sandboxed window uploads a file and
+// downloads one; read only, Upload is dimmed and asks for nothing, while
+// Download still goes.
+func TestASandboxedWindowDownloadsAndUploads(t *testing.T) {
+	h := newHarnessWith(t, sandboxed, "a.txt")
+	src := t.TempDir()
+	tree(t, src, "new.txt")
+	chosen := 0
+	h.w.Offscreen().SetChooser(func(driver.ChooseOptions) ([]string, error) {
+		chosen++
+		return []string{filepath.Join(src, "new.txt")}, nil
+	})
+	h.do(Command{Name: CmdUpload})
+	h.until("the file arrives", func() bool { return h.exists("new.txt") && len(h.a.ops.running) == 0 })
+	if got := contents(t, at(h.dir, "new.txt")); got != "new.txt" {
+		t.Errorf("the upload holds %q", got)
+	}
+
+	out := filepath.Join(t.TempDir(), "got")
+	h.w.Offscreen().SetSaver(func(driver.SaveOptions) (string, error) { return out, nil })
+	h.until("the rows arrive", func() bool { return len(h.shown()) == 2 })
+	h.pick("a.txt")
+	h.do(Command{Name: CmdDownload})
+	h.until("the file is saved", func() bool { return len(h.a.ops.running) == 0 && contents(t, out) == "a.txt" })
+
+	h.a.setReadOnly(true)
+	h.until("Upload is dimmed", func() bool { return readOnlyMenus(h)[CmdUpload] && h.b.path.upload.Disabled })
+	h.do(Command{Name: CmdUpload})
+	h.frames(10)
+	if chosen != 1 {
+		t.Errorf("a read-only window asked for files %d times", chosen)
+	}
+	if readOnlyMenus(h)[CmdDownload] {
+		t.Error("a read-only window dims Download")
+	}
+	_ = os.Remove(out)
+	h.do(Command{Name: CmdDownload})
+	h.until("a read-only window downloads", func() bool { return len(h.a.ops.running) == 0 && contents(t, out) == "a.txt" })
+}
+
+// Files of this computer dropped on a sandboxed window come as paths, and
+// go up as Upload's do, not through the program's Transfer; a folder
+// among them is left out, and read only, nothing goes up.
+func TestFilesDroppedOnASandboxedWindowUpload(t *testing.T) {
+	var transfers atomic.Int32
+	h := newHarnessWith(t, func(o *Options) {
+		sandboxed(o)
+		o.Transfer = func(context.Context, *Window, Transfer, *TransferProgress) error { transfers.Add(1); return nil }
+	}, "sub/")
+	said := notices(h)
+	src := t.TempDir()
+	tree(t, src, "b.txt", "pics/c.txt")
+	sub := filepath.Join(h.dir, "sub")
+	drag := input.Drop{Data: input.Files{Paths: []string{filepath.Join(src, "b.txt"), filepath.Join(src, "pics")}}}
+	spot := h.b.dnd.spot(drag, spotKey{"row", sub}, geom.Rect{}, sub, sub, true)
+	if hint, _ := spot.Hint.(widget.DropHint); spot.Refused || hint.Text != "Upload to sub" || hint.Effect != widget.DropCopy {
+		t.Fatalf("the spot is %+v", spot)
+	}
+	got := h.b.dnd.listing.OnDrop(spot, drag, nil)
+	up, ok := got.(UploadDropped)
+	if !ok || up.Into != sub || len(up.Paths) != 2 {
+		t.Fatalf("the drop sends %+v", got)
+	}
+	h.do(up)
+	h.until("the file arrives", func() bool { return h.exists("sub/b.txt") && len(h.a.ops.running) == 0 })
+	if got := contents(t, at(h.dir, "sub/b.txt")); got != "b.txt" {
+		t.Errorf("the upload holds %q", got)
+	}
+	h.until("the folder is said to be left out", func() bool {
+		return slices.ContainsFunc(said(), func(n Notice) bool { return strings.Contains(n.Body, "Left out pics") })
+	})
+	if n := transfers.Load(); n != 0 {
+		t.Errorf("the drop went through Transfer %d times", n)
+	}
+
+	h.a.setReadOnly(true)
+	h.frames(4)
+	if s := h.b.dnd.spot(drag, spotKey{"row", sub}, geom.Rect{}, sub, sub, true); !s.Refused {
+		t.Error("a read-only window takes a drop")
+	}
+	h.do(UploadDropped{Into: sub, Paths: []string{filepath.Join(src, "pics", "c.txt")}})
+	h.frames(20)
+	if h.exists("sub/c.txt") {
+		t.Error("a read-only window took an upload")
+	}
+}
+
+// A window on a desktop not sandboxed has neither Download nor Upload.
+func TestADesktopWindowOffersNoExchangeUnasked(t *testing.T) {
+	h := newHarnessWith(t, nil, "a.txt")
+	cmds := readOnlyMenus(h)
+	for _, c := range []string{CmdDownload, CmdUpload} {
+		if _, ok := cmds[c]; ok {
+			t.Errorf("the menus have %s", c)
+		}
+	}
+	if h.a.shell.Browser {
+		t.Error("a desktop window behaves as a page in a browser")
 	}
 }

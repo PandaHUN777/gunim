@@ -71,6 +71,12 @@ type SaveOptions struct {
 	// Filters offer kinds of file to save as, the first chosen to begin
 	// with. None offers every file.
 	Filters []FileFilter
+	// Untrusted says the file comes from a place not trusted, as a
+	// download from the internet does. On Windows the file saved is
+	// marked so, as a browser marks a download, and SmartScreen and
+	// Office warn before they run or edit it. Elsewhere it changes
+	// nothing.
+	Untrusted bool
 }
 
 // A FileSaver is a [Window] that can show the system's dialog for choosing

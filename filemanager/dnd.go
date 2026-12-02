@@ -34,6 +34,9 @@ type FileDrag struct {
 	// scripted marks a drag a script started, which never leaves the
 	// window.
 	scripted bool
+	// kept marks a drag of a window that behaves as a page in a browser,
+	// whose files go to no other program: they go out by Download.
+	kept bool
 	// fetch, when not nil, is the copy of the items the program fetches
 	// to this computer, for the drag to carry out to other programs.
 	fetch *dragFetch
@@ -47,6 +50,8 @@ func (d FileDrag) ExportFiles() ([]string, error) {
 	switch {
 	case d.scripted:
 		return nil, errScripted
+	case d.kept:
+		return nil, errKept
 	case d.FS == "":
 		return d.Paths, nil
 	case d.fetch == nil:
@@ -100,6 +105,7 @@ func (f *dragFetch) hint() widget.DropHint {
 var (
 	errScripted  = errors.New("a drag a script started stays in the window")
 	errElsewhere = errors.New("files of another file system than the computer's own stay in the window")
+	errKept      = errors.New("files here go to no other program: Download saves them")
 )
 
 // fileDragOf returns what a drop carries as files: a drag from a window
@@ -150,6 +156,8 @@ type dropTarget struct {
 func planDrop(t dropTarget, transfers bool, d FileDrag, mods input.Mods) (DropFiles, widget.DropHint, bool) {
 	across := d.FS != t.fs
 	switch {
+	case across && (d.kept || sandboxedFS(d.FS)):
+		return DropFiles{}, widget.DropHint{Text: keptHint}, false
 	case (across || !t.own) && !transfers:
 		if !t.own {
 			return DropFiles{}, widget.DropHint{Text: "Cannot drop on another file system"}, false
@@ -278,11 +286,19 @@ func (v *dndView) zone(child gunim.Node, spot func(input.Drop, *gunim.UI) (widge
 	z.OnDrop = func(_ widget.DropSpot, d input.Drop, _ *gunim.UI) gunim.Intent {
 		if up, ok := v.plan.(uploadPlan); ok {
 			// The files come with the drop, and are read as they go up.
+			// On a desktop they come as paths, and are opened as they go.
 			f, _ := d.Data.(input.Files)
-			if len(f.Streams) == 0 {
+			paths := f.Paths
+			if fd, ok := d.Data.(FileDrag); ok {
+				paths = fd.Paths
+			}
+			if d.Data == nil {
+				paths = d.Paths
+			}
+			if len(f.Streams) == 0 && len(paths) == 0 {
 				return nil
 			}
-			return UploadDropped{Into: up.into, Token: holdDropped(f.Streams)}
+			return UploadDropped{Into: up.into, Token: holdDropped(f.Streams), Paths: slices.Clone(paths)}
 		}
 		return v.plan
 	}
@@ -311,7 +327,7 @@ func registerDnd(w *gunim.Window) {
 // programs cannot reach, so the drag can carry them out. It returns the
 // fetch, or nil where the drag needs none.
 func (v *dndView) fetchOut(d FileDrag) *dragFetch {
-	if d.scripted || d.FS == "" || !v.b.shell.Fetches || v.u == nil {
+	if d.scripted || d.kept || d.FS == "" || !v.b.shell.Fetches || v.u == nil {
 		return nil
 	}
 	if v.fetches == nil {
@@ -514,7 +530,7 @@ func (v *dndView) crumbSpot(d input.Drop, u *gunim.UI) (widget.DropSpot, bool) {
 func (pg *listingPage) dragRows(sel [][2]int, _ geom.Point) (any, gunim.Node, geom.Point) {
 	dir := pg.b.listing.path
 	d := FileDrag{Volume: pg.b.dnd.vols[dir], FS: pg.b.shell.FS, Style: pg.b.shell.Paths, scripted: pg.b.dnd.scripting,
-		ReadOnly: pg.b.shell.ReadOnly}
+		kept: pg.b.shell.Browser, ReadOnly: pg.b.shell.ReadOnly}
 	var items []Row
 	for _, r := range sel {
 		for i := r[0]; i < r[1]; i++ {
@@ -691,20 +707,27 @@ func (v *dndView) script(w *gunim.Window, s ScriptDrag, u *gunim.UI) {
 	v.scriptAt = at
 }
 
-// uploadPlan is a drop of files of the user's computer, in a browser,
-// into the folder into.
+// uploadPlan is a drop of files of the user's computer, in a browser or
+// a sandboxed window, into the folder into.
 type uploadPlan struct{ into string }
 
 // readOnlyHint is what a drop on a window that is read only says.
 const readOnlyHint = "These files can only be looked at"
 
 // uploads reports whether d carries files of the user's computer to a
-// window in a browser, which come with no paths, and as streams once they
-// are dropped.
+// window that behaves as a page in a browser: in a browser they come with
+// no paths, and as streams once they are dropped, and on a desktop, in a
+// sandboxed window, as paths, from another program or from a window of
+// the program on the computer's own file system.
 func (v *dndView) uploads(d input.Drop) bool {
 	if !v.b.shell.Browser {
 		return false
 	}
-	f, ok := d.Data.(input.Files)
-	return ok && len(f.Paths) == 0
+	switch data := d.Data.(type) {
+	case input.Files:
+		return true
+	case FileDrag:
+		return data.FS == "" && !data.kept && !data.scripted && len(data.Paths) > 0
+	}
+	return d.Data == nil && len(d.Paths) > 0
 }

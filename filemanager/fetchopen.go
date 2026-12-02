@@ -92,6 +92,10 @@ type remoteFile struct {
 // operation of the window. It asks first before it fetches much, or
 // many. open opens each copy on this computer.
 func (a *app) fetchToOpen(paths []string, open func(path string) error) {
+	if a.sandboxed() {
+		a.fail("Files here open only in this window.")
+		return
+	}
 	fsys, copies := a.fs, a.hub.openCopies()
 	go func() {
 		var ready []string

@@ -38,10 +38,8 @@ func zipName(ps PathStyle, paths []string) string {
 			stem = base
 		}
 	}
-	if stem == "" {
-		stem = "Archive"
-	}
-	return stem + zipExt
+	// A far file system names it, and may name it to do harm.
+	return cleanName(stem, "Archive") + zipExt
 }
 
 // withZipExt is name, ending in .zip: a name the user typed without it
@@ -148,12 +146,9 @@ func (r *runner) zipTree(zw *zipcrypt.Writer, src, skip string) error {
 		if skip != "" && ps.Same(p, skip) {
 			return nil
 		}
-		rel, err := ps.Rel(top, p)
+		rel, err := r.zipEntry(ps, top, p)
 		if err != nil {
-			return fmt.Errorf("reading %s: %w", ps.Show(p), err)
-		}
-		if ps.Sep() != "/" {
-			rel = strings.ReplaceAll(rel, ps.Sep(), "/")
+			return err
 		}
 		info, err := d.Info()
 		if err != nil {
@@ -188,7 +183,8 @@ func (r *runner) zipItem(zw *zipcrypt.Writer, p, rel string, info fs.FileInfo, b
 		return err
 	case mode&fs.ModeSymlink != 0:
 		l, ok := optional[Linker](fsys)
-		if !ok {
+		if !ok || r.env.untrusted {
+			// A link a host made could lead anywhere once unpacked.
 			return nil
 		}
 		var target string
@@ -217,8 +213,18 @@ func (r *runner) zipItem(zw *zipcrypt.Writer, p, rel string, info fs.FileInfo, b
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", ps.Show(p), err)
 	}
-	err = r.pour(w, in, p)
+	err = r.pour(w, r.capped(in, p, info.Size()), p)
 	return errors.Join(err, in.Close())
+}
+
+// capped is in, the file at p of size bytes, which in a download of a far
+// file system that is not trusted fails once it goes on past its size, as
+// a pipe can, so it cannot fill the disk or the memory.
+func (r *runner) capped(in io.Reader, p string, size int64) io.Reader {
+	if !r.env.untrusted {
+		return in
+	}
+	return &cappedReader{r: in, left: max(size, 0) + downloadSlack, size: size, what: r.env.fs.Paths().Show(p)}
 }
 
 // pour writes what in reads of the file at p to w, counting the bytes.

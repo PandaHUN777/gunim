@@ -164,6 +164,10 @@ type env struct {
 	// a delete, for the demo and the tests.
 	limit  float64
 	across bool
+	// untrusted says the operation downloads from a far file system that
+	// is not trusted: every file read stops a little past its size, names
+	// in a zip are cleaned and made unique, and links are left out.
+	untrusted bool
 	// pause, when set, holds the operation while it is paused.
 	pause *pauseGate
 	// outside runs fn with the files the system clipboard holds as
@@ -234,6 +238,11 @@ type runner struct {
 	// folders counts those it has read and not yet removed.
 	emptied []*goneDir
 	folders int
+	// zipAs holds the name in the zip of each item zipEntry named, by its
+	// path, and zipTaken those names, in lower case, in a zip of a far
+	// file system that is not trusted.
+	zipAs    map[string]string
+	zipTaken map[string]bool
 }
 
 // runJob runs j, stopping at the first error, and returns what it did.
