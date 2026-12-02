@@ -257,6 +257,7 @@ func main() {
 	category := flag.String("category", "", "what kind of app the program is, by Android's name, as game; a game keeps -orientation on a tablet")
 	opensList := flag.String("opens", "", "file extensions the program opens through \"Open with\" and the share sheet, comma separated, as .hej,.hejprop, and * for any file shared to it")
 	streams := flag.Bool("streams", false, "bring the files -opens takes as streams to read, in place of copies")
+	godebug := flag.String("godebug", "madvdontneed=1", "settings of Go's runtime to build into the program, comma separated, as GODEBUG takes them; madvdontneed=1 has Go give memory back as Go on Linux does, so Android counts it free at once")
 	quiet := flag.Bool("quiet", false, "keep what the program writes, and a panic's message and stacks, out of the system's log")
 	orientation := flag.String("orientation", "", "hold the screen one way, by Android's name, as portrait or landscape; it turns with the phone by default")
 	abiList := flag.String("abi", "arm64-v8a,x86_64", "the ABIs to build for, comma separated")
@@ -312,6 +313,9 @@ func main() {
 	if *orientation != "" && !slices.Contains(orientations, *orientation) {
 		log.Fatalf("no orientation %q; there are %s", *orientation, strings.Join(orientations, ", "))
 	}
+	if err := checkGODEBUG(*godebug); err != nil {
+		log.Fatal(err)
+	}
 	if *genKey && *keystore == "" {
 		log.Fatal("-genkey needs -keystore, the file to make")
 	}
@@ -327,7 +331,7 @@ func main() {
 	if jerr != nil {
 		log.Fatal(jerr)
 	}
-	o := options{pkg: pkg, out: *out, id: appID, own: own, java: javas, minSDK: *minSDK, noBackup: !*backup, keepData: *keepData, name: *name, version: *version, iconPNG: *iconPNG, iconBG: *iconBG, perms: perms,
+	o := options{pkg: pkg, godebug: *godebug, out: *out, id: appID, own: own, java: javas, minSDK: *minSDK, noBackup: !*backup, keepData: *keepData, name: *name, version: *version, iconPNG: *iconPNG, iconBG: *iconBG, perms: perms,
 		opens: opens, streams: *streams, quiet: *quiet, orientation: *orientation, category: *category, abis: strings.Split(*abiList, ","), keystore: *keystore, keyAlias: *keyAlias, genKey: *genKey,
 		install: *install || *run, start: *run}
 	err := buildAPK(ctx, o)
@@ -360,6 +364,8 @@ type options struct {
 	streams bool
 	// quiet keeps what the program writes out of the system's log.
 	quiet bool
+	// godebug are settings of Go's runtime to build in, as GODEBUG takes them, or "".
+	godebug string
 	// orientation is Android's name for the one way the screen is held,
 	// or "" to turn with the phone.
 	orientation string
@@ -518,7 +524,7 @@ func androidrcSDK(rc, userHome string) string {
 func (b *builder) build(o options) error {
 	var libs []string
 	for _, abi := range o.abis {
-		lib, err := b.goLib(o.pkg, abi, o.minSDK)
+		lib, err := b.goLib(o.pkg, abi, o.minSDK, o.godebug)
 		if err != nil {
 			return err
 		}
@@ -799,8 +805,8 @@ func (b *builder) genKey(keystore, alias string) error {
 }
 
 // goLib builds pkg as lib/<abi>/libgunim.so under the working directory,
-// for Android from minSDK on.
-func (b *builder) goLib(pkg, abi string, minSDK int) (string, error) {
+// for Android from minSDK on, with godebug's settings built in.
+func (b *builder) goLib(pkg, abi string, minSDK int, godebug string) (string, error) {
 	a, ok := abis[abi]
 	if !ok {
 		return "", fmt.Errorf("unknown ABI %q", abi)
@@ -808,18 +814,62 @@ func (b *builder) goLib(pkg, abi string, minSDK int) (string, error) {
 	host := runtime.GOOS + "-x86_64"
 	cc := clang(filepath.Join(b.ndk, "toolchains", "llvm", "prebuilt", host, "bin"), a.clang, minSDK)
 	lib := filepath.Join(b.tmp, "lib", abi, "libgunim.so")
-	// An NDK before 28 lays segments out for 4 KB pages unless told.
-	ldflags := fmt.Sprintf("-ldflags=-s -w -extldflags=-Wl,-z,max-page-size=%d", pageSize)
-	cmd := exec.CommandContext(b.ctx, "go", "build", "-buildmode=c-shared", "-trimpath", ldflags, "-o", lib, pkg)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=1", "GOOS=android", "GOARCH="+a.goarch, "CC="+cc, "CXX="+cc+"++")
+	env := append(os.Environ(), "CGO_ENABLED=1", "GOOS=android", "GOARCH="+a.goarch, "CC="+cc, "CXX="+cc+"++")
 	if a.goarch == "arm" {
-		cmd.Env = append(cmd.Env, "GOARM=7")
+		env = append(env, "GOARM=7")
 	}
+	// The package's own settings, from go.mod and its //go:debug lines, go in first, as the setting
+	// below takes their place.
+	var own string
+	if godebug != "" {
+		var err error
+		if own, err = ownGODEBUG(b.ctx, "", pkg, env); err != nil {
+			return "", fmt.Errorf("the GODEBUG of %s for %s: %w", pkg, abi, err)
+		}
+	}
+	cmd := exec.CommandContext(b.ctx, "go", "build", "-buildmode=c-shared", "-trimpath", linkFlags(own, godebug), "-o", lib, pkg)
+	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("build %s for %s: %w", pkg, abi, err)
 	}
 	return lib, checkPages(lib)
+}
+
+// ownGODEBUG is the package's own GODEBUG, from its module's go.mod and its //go:debug lines, as go build would
+// build it in. dir is where go runs, "" for here, and env its environment.
+func ownGODEBUG(ctx context.Context, dir, pkg string, env []string) (string, error) {
+	list := exec.CommandContext(ctx, "go", "list", "-f", "{{.DefaultGODEBUG}}", pkg)
+	list.Dir, list.Env, list.Stderr = dir, env, os.Stderr
+	got, err := list.Output()
+	return strings.TrimSpace(string(got)), err
+}
+
+// linkFlags is go build's -ldflags. own is the package's own GODEBUG, and godebug the settings to add,
+// which win over own's: Go reads them left to right. A library on Android gets no environment, so
+// GODEBUG can't be set as the program starts.
+func linkFlags(own, godebug string) string {
+	// An NDK before 28 lays segments out for 4 KB pages unless told.
+	flags := fmt.Sprintf("-ldflags=-s -w -extldflags=-Wl,-z,max-page-size=%d", pageSize)
+	if all := strings.Trim(own+","+godebug, ","); godebug != "" {
+		flags += " -X=runtime.godebugDefault=" + all
+	}
+	return flags
+}
+
+// checkGODEBUG refuses settings that are not name=value, comma separated, with no space or quote, as
+// they go into -ldflags as they are.
+func checkGODEBUG(godebug string) error {
+	if godebug == "" {
+		return nil
+	}
+	for f := range strings.SplitSeq(godebug, ",") {
+		name, value, ok := strings.Cut(f, "=")
+		if !ok || name == "" || value == "" || strings.ContainsAny(f, " \t\n'\"\\") {
+			return fmt.Errorf("-godebug %q: give name=value settings, comma separated", godebug)
+		}
+	}
+	return nil
 }
 
 // clang returns the NDK's clang in bin for target, as
