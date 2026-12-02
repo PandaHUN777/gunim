@@ -417,13 +417,32 @@ final class GunimSave {
 		});
 	}
 
-	/** rename names the document at place, and returns its address and, after a NUL, its name, or "". */
+	/**
+	 * rename names the document at place, and returns its address and,
+	 * after a NUL, its name, or "". A file of its own whose address changes
+	 * keeps its right at the new address.
+	 */
 	static String rename(String place, String name) {
 		Uri u = Uri.parse(place);
 		return with(u, "", (r, by) -> {
 			Uri to = DocumentsContract.renameDocument(r, u, name);
 			Uri now = to == null ? u : to;
+			if (!now.equals(u) && !DocumentsContract.isTreeUri(u)) {
+				moveRight(u, now);
+			}
 			return now + "\0" + nameOf(r, now, name);
 		});
+	}
+
+	/** moveRight keeps the right to a file that was renamed at its new address, from, and gives back the old one. */
+	private static synchronized void moveRight(Uri from, Uri to) {
+		Integer n = inUse.remove(from);
+		take(to);
+		if (n != null) {
+			inUse.put(to, n);
+		}
+		if (!earlier.contains(from)) {
+			release(from);
+		}
 	}
 }

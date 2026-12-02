@@ -104,7 +104,9 @@ func goSaved(code C.int, place *C.uint16_t, np C.int, name *C.uint16_t, nn C.int
 
 // SaveStream implements [driver.StreamSaver] with the system's picker of a
 // place for a file, which takes no title, folder or filters. The file is
-// there under its own name, and empty, once the user has chosen.
+// there, empty, once the user has chosen. One the choice made has its name
+// and ".part" until Close, where the place lets a file be renamed, so that
+// one cut short does not look whole; one that was there keeps its name.
 func (w *Window) SaveStream(o driver.SaveOptions) (driver.SavedFile, error) {
 	name := filecopy.SafeName(o.Name)
 	u, up := utf16Of(name)
@@ -117,11 +119,19 @@ func (w *Window) SaveStream(o driver.SaveOptions) (driver.SavedFile, error) {
 		p.name = name
 	}
 	letGo := func(string) {}
+	as := ""
 	if p.made {
 		letGo = func(place string) { save(saveLetGo, place) }
+		if got := fields(save(saveRename, p.place, p.name+partSuffix)); len(got) == 2 && got[1] != p.name {
+			p.place, as, p.name = got[0], p.name, got[1]
+		}
 	}
-	return newDocument(p.place, p.name, "", p.made, letGo), nil
+	return newDocument(p.place, p.name, as, p.made, letGo), nil
 }
+
+// partSuffix ends the name of a file that is being written, until it is
+// whole.
+const partSuffix = ".part"
 
 // SaveFolder implements [driver.StreamSaver] with the system's chooser of
 // folders.
@@ -390,7 +400,7 @@ func (t *tree) Create(p string) (driver.SavedFile, error) {
 	default:
 		return nil, &fs.PathError{Op: "create", Path: p, Err: fs.ErrExist}
 	}
-	got := fields(save(saveCreate, t.place, in, name, name+".part", ""))
+	got := fields(save(saveCreate, t.place, in, name, name+partSuffix, ""))
 	if len(got) != 2 {
 		return nil, &fs.PathError{Op: "create", Path: p, Err: driver.ErrNotSaved}
 	}
