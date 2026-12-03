@@ -651,8 +651,29 @@ func New(g gl.Context, isES bool, sh *Shared) (*Renderer, error) {
 	g.BufferData(gl.ELEMENT_ARRAY_BUFFER, idx, glStaticDraw)
 
 	r.initGlyphs()
+	if sh.Browser {
+		// Compiled now, for the first terminal not to wait for it. Where
+		// the browser compiles on a thread of its own, the page goes on
+		// meanwhile. Where it does not, it compiles only once asked how
+		// that went, so it is asked now, while the page loads and nothing
+		// moves yet.
+		if g.GetExtension("KHR_parallel_shader_compile") != nil {
+			r.beginCells()
+		} else {
+			r.cellsReady()
+		}
+	}
 	r.Rebind()
 	return r, nil
+}
+
+// zeros is n bytes of zeros to make an empty texture with, nil in a
+// browser, which clears a texture made with none: see Shared.Browser.
+func (r *Renderer) zeros(n int) []byte {
+	if r.shared.Browser {
+		return nil
+	}
+	return make([]byte, n)
 }
 
 // Rebind sets the blending every frame takes as given, for a driver

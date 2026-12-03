@@ -36,6 +36,16 @@ type Shared struct {
 	// are built, before the first renderer.
 	NoDualSource bool
 
+	// Browser says the renderers draw with WebGL, on a page's one thread.
+	// There a shader compiles in the browser's GPU process while the page
+	// goes on, until something asks how it went, and a texture made with
+	// no pixels is cleared by the browser. So a renderer begins the
+	// programs it builds only when first needed as it is made, and asks
+	// about them only when it needs them; and it makes its empty textures
+	// with no pixels, rather than copying megabytes of zeros to them. It
+	// is read as each renderer is made.
+	Browser bool
+
 	mu    sync.Mutex
 	built bool
 	err   error
