@@ -158,6 +158,10 @@ func RowOf[N gunim.Node](l *List, key Key) (N, bool) {
 // An item that comes back while its row is still animating out revives
 // that row, so a list that flickers between two states stays smooth
 // instead of restarting.
+//
+// u may be nil before the list is mounted, as when a view builds a list
+// and fills it before showing it. The rows are then kept, and join the
+// tree with the list, there at once.
 func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 	key func(T) Key, build func(T) N, update func(N, T, *gunim.UI),
 ) {
@@ -175,7 +179,12 @@ func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 		if r, ok := l.rows[k]; ok {
 			// Inserting a row that is on its way out reverses it, and
 			// the springs keep the velocity they had.
-			u.Insert(l, r)
+			if u != nil {
+				u.Insert(l, r)
+			}
+			if r.presence == gunim.Exiting {
+				r.presence = gunim.Entering
+			}
 			if update != nil {
 				if typed, ok := r.child.(N); ok {
 					update(typed, item, u)
@@ -189,7 +198,9 @@ func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 		// a widget's first layout jumps; what comes after grows in.
 		r.instant = !l.laidOut
 		l.rows[k] = r
-		u.Insert(l, r)
+		if u != nil {
+			u.Insert(l, r)
+		}
 	}
 
 	leaving := make(map[Key]bool)
@@ -197,16 +208,41 @@ func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 		if staying[k] {
 			continue
 		}
+		if u == nil {
+			// Not mounted yet: nobody saw it, so it goes at once.
+			delete(l.rows, k)
+			continue
+		}
 		leaving[k] = true
 		if r, ok := l.rows[k]; ok {
 			// A row that came at once still goes as any row does.
 			r.instant = false
+			r.presence = gunim.Exiting
 			u.Remove(r)
 		}
 	}
 
+	if u == nil {
+		l.order = next
+		return
+	}
 	l.order = mergeOrder(l.order, next, leaving)
 	l.arrange(u)
+}
+
+// Children implements [gunim.Composite]: the rows [Sync] kept before the
+// list was mounted, which join the tree with it. The engine reads it only
+// as the list joins the tree; later rows come and go through the UI. A
+// row on its way out is left out, so a list mounted again does not bring
+// it back.
+func (l *List) Children() []gunim.Node {
+	out := make([]gunim.Node, 0, len(l.order))
+	for _, k := range l.order {
+		if r, ok := l.rows[k]; ok && r.presence != gunim.Exiting {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // arrange puts the rows that are not leaving in the tree in the order

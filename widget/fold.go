@@ -20,18 +20,21 @@ var FoldMotion = theme.Spring("motion.fold", anim.Spring{Response: 0.3, Damping:
 // it sounds the open or the close cue. A fold shut takes no room and no
 // pointer, and its child keeps its state.
 //
-// What lies after it in a [Flex] moves with it, frame by frame.
+// What lies after it in a [Flex] moves with it, frame by frame, and, in
+// one with PartGaps, the gap beside it opens and shuts with it.
 //
 // Axis folds it sideways instead, so what lies after it glides along a
 // row. Comes makes it grow in as it joins the tree and shrink out as it
-// leaves, for something added and taken away rather than kept.
+// leaves, for something added and taken away rather than kept. It
+// shrinks out only when taken away itself: when something holding it
+// leaves, it stands still as that goes.
 type Fold struct {
 	anim.Group
 	// Axis is the way the fold runs: down, the zero value of a fold made
 	// by NewFold, or across with Horizontal.
 	Axis Axis
 	// Comes grows the fold in as it is inserted and shrinks it out as it
-	// is removed.
+	// is removed, but not as something holding it is.
 	Comes bool
 
 	child gunim.Node
@@ -82,14 +85,16 @@ func (f *Fold) SetOpen(open bool, u *gunim.UI) {
 	u.Invalidate()
 }
 
-// shown is how far open the fold is shown, from 0 to 1.
-func (f *Fold) shown() float32 { return min(max(f.open.Value(), 0), 1) }
+// Shown implements [Partial]: how far open the fold is shown, from 0 to
+// 1, so a [Flex] with PartGaps opens the gap beside it as it opens, and a
+// fold shut takes none.
+func (f *Fold) Shown() float32 { return min(max(f.open.Value(), 0), 1) }
 
 // Step implements [gunim.Animator].
 func (f *Fold) Step(dt time.Duration) bool {
-	was := f.shown()
+	was := f.Shown()
 	moving := f.Group.Step(dt)
-	f.grew = f.shown() - was
+	f.grew = f.Shown() - was
 	return moving
 }
 
@@ -131,6 +136,11 @@ func (f *Fold) Transition(p gunim.Presence, fr gunim.Frame) bool {
 	return !f.open.Active()
 }
 
+// LeavesAlone implements [gunim.LoneLeaver]: a fold that Comes shrinks
+// out only when it is itself taken away. With what holds it leaving, it
+// stands still, so only that squashes and fades.
+func (f *Fold) LeavesAlone() bool { return f.Comes }
+
 // Layout implements [gunim.Node]: down, as wide as the child and as tall
 // as it is open; across, as tall as the child and as wide as it is open.
 func (f *Fold) Layout(c gunim.Constraints, fr gunim.Frame, kids gunim.Children) geom.Size {
@@ -141,13 +151,13 @@ func (f *Fold) Layout(c gunim.Constraints, fr gunim.Frame, kids gunim.Children) 
 		f.note(s, fr)
 		// Squeezed in a row, its room is a share of what it shows of all of
 		// the child, and it fills it.
-		f.box = c.Constrain(geom.Sz(f.inner.W*f.shown(), s.H))
+		f.box = c.Constrain(geom.Sz(f.inner.W*f.Shown(), s.H))
 		return f.box
 	}
 	s := k.Layout(gunim.Constraints{Min: geom.Sz(c.Min.W, 0), Max: geom.Sz(c.Max.W, 0)})
 	k.Place(geom.Point{})
 	f.note(s, fr)
-	f.box = c.Constrain(geom.Sz(s.W, s.H*f.shown()))
+	f.box = c.Constrain(geom.Sz(s.W, s.H*f.Shown()))
 	return f.box
 }
 
@@ -162,7 +172,7 @@ func (f *Fold) Covers(p geom.Point) bool {
 
 // Paint implements [gunim.Node].
 func (f *Fold) Paint(p *paint.Painter, _ gunim.Frame, box geom.Size, kids gunim.Children) {
-	t := f.shown()
+	t := f.Shown()
 	if t < 0.001 {
 		return
 	}

@@ -26,7 +26,8 @@ var (
 // Badge is a small rounded label in a colour of its own, as a count of
 // problems beside a row, or "new". It grows and fades in as it is
 // shown, and shrinks and fades out as it is hidden, keeping its words
-// while it goes. It takes no keys.
+// while it goes; in a [Flex] with PartGaps, the gap beside it grows and
+// shrinks with it. It takes no keys.
 type Badge struct {
 	anim.Group
 	// Text is what it says.
@@ -126,6 +127,16 @@ func (b *Badge) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 	pad := BadgePadding.Get(th)
 	run := b.shaped.shape(faceIn(Font, th), b.said, BadgeSize.Get(th))
 	run.PaintFaded(p, geom.Pt(pad, box.H/2-run.Height()/2), ink, max(box.W-pad, 0), TextFade.Get(th))
+}
+
+// Shown implements [Partial]: how far the badge has grown in, from 0 to
+// 1, so a [Flex] with PartGaps opens the gap beside it as it grows, and a
+// badge hidden takes none.
+func (b *Badge) Shown() float32 {
+	if b.said == "" {
+		return 0
+	}
+	return min(max(b.shown.Value(), 0), 1)
 }
 
 // Access implements [gunim.Accessible]: a badge reads as its words.
