@@ -227,6 +227,11 @@ func compileShader(g gl.Context, name string, kind uint32, src string) (uint32, 
 // draws.
 func (c *Compositor) NoDualSource() { c.shared.NoDualSource = true }
 
+// Browser has every window's renderer draw as WebGL on a page's one
+// thread draws best: see [render.Shared.Browser]. It is called before the
+// first window draws.
+func (c *Compositor) Browser() { c.shared.Browser = true }
+
 // SetTurn turns the windows on the surface by deg clockwise: 0, 90, 180 or
 // 270, for a screen mounted another way up than its own, as a panel in
 // portrait shown in landscape. The sizes and places the compositor is

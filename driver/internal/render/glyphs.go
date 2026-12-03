@@ -89,7 +89,7 @@ func (r *Renderer) newAtlas(unit uint32, internal int32, format uint32, channels
 	g.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
 	g.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
 	g.TexImage2D(gl.TEXTURE_2D, 0, internal, atlasSize, atlasSize, format, gl.UNSIGNED_BYTE,
-		make([]byte, atlasSize*atlasSize*channels))
+		r.zeros(atlasSize*atlasSize*channels))
 	g.ActiveTexture(gl.TEXTURE0)
 	return tex
 }

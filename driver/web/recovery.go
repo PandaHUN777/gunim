@@ -45,6 +45,7 @@ func (d *Driver) listenContext() {
 			d.contextGone()
 			return
 		}
+		comp.Browser()
 		d.mu.Lock()
 		if d.lostTimer != nil {
 			d.lostTimer.Stop()
