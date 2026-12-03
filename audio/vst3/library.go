@@ -28,15 +28,14 @@ import (
 // it from then on, lists it in [Library.Failed], and loads it again only
 // when [Library.Retry] asks.
 //
-// A bundle that lists nothing has its module loaded to find what it
-// makes, and Load keeps a module loaded until [Shutdown]. So the journal
-// keeps what each such module made, by the size and time of its binary,
-// and the next library lists those from the journal, loading none of
-// them till a song asks for one. A program with many plugins installed
-// would otherwise hold every one of them loaded, with what each
-// allocated, used or not.
+// A cache file beside the journal keeps the classes of each module of a
+// bundle that lists nothing, by the size and time of its binary, so the
+// next library lists them without loading the module.
+// [Library.ClearCache] has every such module loaded again.
 type Library struct {
 	journal string
+	// cache is the file of the classes of the unlisted modules.
+	cache   string
 	scanned chan struct{}
 	// bundles is what the scan found, set before scanned closes.
 	bundles []Bundle
@@ -50,8 +49,11 @@ type Library struct {
 	crashed []string
 	// made is what the modules of the bundles that list nothing make, as
 	// their loads found it.
-	made map[string]scannedModule
-	// loading serializes the loads, as the journal names one at a time.
+	made scanCache
+	// err stops the library: reading or writing its journal or cache
+	// failed.
+	err error
+	// loading serializes the loads and the cache's writes.
 	loading sync.Mutex
 }
 
@@ -70,10 +72,11 @@ type journalFile struct {
 	Loading string
 	// Crashed are the modules that crashed as they loaded.
 	Crashed []string
-	// Scanned are the modules of the bundles that list nothing, by path,
-	// as their loads found them.
-	Scanned map[string]scannedModule `json:",omitempty"`
 }
+
+// scanCache is what a library's cache file holds: the modules of the
+// bundles that list nothing, by path.
+type scanCache map[string]scannedModule
 
 // scannedModule is what a module of a bundle that lists nothing made,
 // and the size and time of its binary as it was loaded: a binary of
@@ -84,16 +87,16 @@ type scannedModule struct {
 }
 
 // stamp returns the size and time of the binary of the module at path.
-func stamp(path string) (size, modTime int64, ok bool) {
+func stamp(path string) (size, modTime int64, err error) {
 	bin, err := binaryPath(path)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, err
 	}
 	fi, err := os.Stat(bin)
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, err
 	}
-	return fi.Size(), fi.ModTime().UnixNano(), true
+	return fi.Size(), fi.ModTime().UnixNano(), nil
 }
 
 // ErrCrashed is the error of a plugin whose module crashed as it loaded,
@@ -121,57 +124,119 @@ func Journal() string {
 func NewLibrary(dirs ...string) *Library { return NewLibraryAt(Journal(), dirs...) }
 
 // NewLibraryAt is NewLibrary, keeping its journal in the file journal;
-// an empty journal keeps none.
+// an empty journal keeps none. A journal or cache it can't read or write
+// stops the library, as [Library.JournalErr] reports.
 func NewLibraryAt(journal string, dirs ...string) *Library {
-	l := &Library{journal: journal, scanned: make(chan struct{}), failed: map[string]error{}}
-	j := l.read()
-	if j.Loading != "" && !slices.Contains(j.Crashed, j.Loading) {
-		j.Crashed = append(j.Crashed, j.Loading)
+	l := &Library{journal: journal, cache: cachePath(journal), scanned: make(chan struct{}), failed: map[string]error{}}
+	var j journalFile
+	err := readJSON(l.journal, &j)
+	if err == nil {
+		err = readJSON(l.cache, &l.made)
 	}
-	j.Loading = ""
-	l.crashed = j.Crashed
-	l.made = j.Scanned
 	if l.made == nil {
-		l.made = map[string]scannedModule{}
+		l.made = scanCache{}
 	}
-	l.write(j)
+	if err == nil {
+		if j.Loading != "" && !slices.Contains(j.Crashed, j.Loading) {
+			j.Crashed = append(j.Crashed, j.Loading)
+		}
+		j.Loading = ""
+		l.crashed = j.Crashed
+		err = l.save(l.journal, j)
+	}
+	if err != nil {
+		l.err = err
+		close(l.scanned)
+		return l
+	}
 	go l.scan(append(systemDirs(), dirs...))
 	return l
+}
+
+// cachePath returns the path of the cache file beside journal.
+func cachePath(journal string) string {
+	if journal == "" {
+		return ""
+	}
+	ext := filepath.Ext(journal)
+	return strings.TrimSuffix(journal, ext) + "-scanned" + ext
 }
 
 // systemDirs gives the system's folders a library scans: [Dirs], or a
 // test's own.
 var systemDirs = Dirs
 
-// read reads the journal, or an empty one.
-func (l *Library) read() journalFile {
-	var j journalFile
-	if l.journal == "" {
-		return j
+// readJSON reads the JSON file at path into v, leaving v as it is where
+// path is empty or there is no file.
+func readJSON(path string, v any) error {
+	if path == "" {
+		return nil
 	}
-	if b, err := os.ReadFile(l.journal); err == nil {
-		_ = json.Unmarshal(b, &j)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	return j
+	if err == nil {
+		err = json.Unmarshal(b, v)
+	}
+	if err != nil {
+		return fmt.Errorf("vst3: couldn't read %s: %w", path, err)
+	}
+	return nil
 }
 
-// write writes j to the journal, whole and then renamed over it, so a
-// crash leaves the old or the new.
-func (l *Library) write(j journalFile) {
-	if l.journal == "" {
-		return
+// writeJSON writes v to the file at path, whole and then renamed over
+// it, so a crash leaves the old or the new.
+func writeJSON(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(path), 0o755)
 	}
-	b, err := json.Marshal(j)
+	if err == nil {
+		err = os.WriteFile(path+".tmp", b, 0o644)
+	}
+	if err == nil {
+		err = os.Rename(path+".tmp", path)
+	}
 	if err != nil {
-		return
+		return fmt.Errorf("vst3: couldn't write %s: %w", path, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(l.journal), 0o755); err != nil {
-		return
+	return nil
+}
+
+// save writes v to the file at path, unless path is empty, and stops the
+// library where that fails.
+func (l *Library) save(path string, v any) error {
+	if path == "" {
+		return nil
 	}
-	tmp := l.journal + ".tmp"
-	if os.WriteFile(tmp, b, 0o644) == nil {
-		_ = os.Rename(tmp, l.journal)
+	err := writeJSON(path, v)
+	if err != nil {
+		l.mu.Lock()
+		if l.err == nil {
+			l.err = err
+		}
+		l.mu.Unlock()
 	}
+	return err
+}
+
+// saveCache writes the classes of the unlisted modules to the cache.
+func (l *Library) saveCache() error {
+	l.loading.Lock()
+	defer l.loading.Unlock()
+	l.mu.Lock()
+	c := maps.Clone(l.made)
+	l.mu.Unlock()
+	return l.save(l.cache, c)
+}
+
+// JournalErr returns why the library stopped, as reading or writing its
+// journal or cache failed, or nil.
+func (l *Library) JournalErr() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.err
 }
 
 // beforeLoad, set by a test, runs as a module is about to load.
@@ -183,51 +248,62 @@ func (l *Library) load(path string, fn func() error) error {
 	l.loading.Lock()
 	defer l.loading.Unlock()
 	l.mu.Lock()
+	broken := l.err
 	crashed := slices.Contains(l.crashed, path)
-	j := l.journalLocked()
-	j.Loading = path
+	j := journalFile{Loading: path, Crashed: slices.Clone(l.crashed)}
 	l.mu.Unlock()
+	if broken != nil {
+		return broken
+	}
 	if crashed {
 		return fmt.Errorf("%w: %s", ErrCrashed, path)
 	}
-	l.write(j)
+	if err := l.save(l.journal, j); err != nil {
+		return err
+	}
 	if beforeLoad != nil {
 		beforeLoad(path)
 	}
 	err := fn()
-	j.Loading = ""
-	l.write(j)
+	l.mu.Lock()
+	j = journalFile{Crashed: slices.Clone(l.crashed)}
+	l.mu.Unlock()
+	if werr := l.save(l.journal, j); werr != nil {
+		return werr
+	}
 	return err
 }
 
-// journalLocked is what the journal holds now, but the module loading.
-// The caller holds l.mu.
-func (l *Library) journalLocked() journalFile {
-	return journalFile{Crashed: slices.Clone(l.crashed), Scanned: maps.Clone(l.made)}
-}
-
-// cached returns what the module at path made, as the journal keeps it,
-// where its binary has not changed since and it did not crash.
-func (l *Library) cached(path string) ([]Class, bool) {
-	size, modTime, ok := stamp(path)
-	if !ok {
-		return nil, false
-	}
+// unlistedClasses returns the classes the module at path makes: from the
+// cache where its binary is unchanged and it didn't crash, or else by
+// loading it.
+func (l *Library) unlistedClasses(path string) ([]Class, error) {
+	// A binary that can't be read isn't cached, and Load reports why.
+	size, modTime, stampErr := stamp(path)
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	s, ok := l.made[path]
-	if !ok || s.Size != size || s.ModTime != modTime || slices.Contains(l.crashed, path) {
-		return nil, false
+	crashed := slices.Contains(l.crashed, path)
+	l.mu.Unlock()
+	if stampErr == nil && ok && !crashed && s.Size == size && s.ModTime == modTime {
+		return slices.Clone(s.Classes), nil
 	}
-	return slices.Clone(s.Classes), true
+	var cs []Class
+	err := l.load(path, func() error {
+		m, err := Load(path)
+		if err != nil {
+			return err
+		}
+		cs = append(m.Effects(), m.Instruments()...)
+		if stampErr == nil {
+			l.remember(path, size, modTime, cs)
+		}
+		return nil
+	})
+	return cs, err
 }
 
-// remember keeps what the module at path made, for the journal.
-func (l *Library) remember(path string, classes []Class) {
-	size, modTime, ok := stamp(path)
-	if !ok {
-		return
-	}
+// remember keeps what the module at path made, for the cache.
+func (l *Library) remember(path string, size, modTime int64, classes []Class) {
 	l.mu.Lock()
 	l.made[path] = scannedModule{Size: size, ModTime: modTime, Classes: slices.Clone(classes)}
 	l.mu.Unlock()
@@ -242,14 +318,12 @@ func (l *Library) scan(dirs []string) {
 		classes := append(slices.Clone(b.Effects), b.Instruments...)
 		if !b.Listed {
 			unlisted[b.Path] = true
-			cs, ok := l.cached(b.Path)
-			if !ok {
-				var m *Module
-				if l.load(b.Path, func() (err error) { m, err = Load(b.Path); return err }) != nil {
-					continue
-				}
-				cs = append(m.Effects(), m.Instruments()...)
-				l.remember(b.Path, cs)
+			cs, err := l.unlistedClasses(b.Path)
+			if l.JournalErr() != nil {
+				return
+			}
+			if err != nil {
+				continue
 			}
 			classes = cs
 		}
@@ -260,12 +334,10 @@ func (l *Library) scan(dirs []string) {
 	l.mu.Lock()
 	l.found = append(l.found, found...)
 	sortFound(l.found)
-	// Modules no longer on disk, or that list what they make now, are
-	// not kept.
+	// Drop the modules no longer on disk, or that list their classes now
 	maps.DeleteFunc(l.made, func(path string, _ scannedModule) bool { return !unlisted[path] })
-	j := l.journalLocked()
 	l.mu.Unlock()
-	l.write(j)
+	_ = l.saveCache() // a failure stops the library, as JournalErr reports
 }
 
 // sortFound sorts fs by vendor, then name.
@@ -320,24 +392,46 @@ func (l *Library) Retry(path string) error {
 		}
 	}
 	l.mu.Unlock()
-	var m *Module
-	if err := l.load(path, func() (err error) { m, err = Load(path); return err }); err != nil {
+	unlisted := slices.ContainsFunc(l.bundles, func(b Bundle) bool { return b.Path == path && !b.Listed })
+	var cs []Class
+	var err error
+	if unlisted {
+		cs, err = l.unlistedClasses(path)
+	} else {
+		err = l.load(path, func() error {
+			m, err := Load(path)
+			if err != nil {
+				return err
+			}
+			cs = append(m.Effects(), m.Instruments()...)
+			return nil
+		})
+	}
+	if err != nil {
 		return err
 	}
-	l.remember(path, append(m.Effects(), m.Instruments()...))
 	l.mu.Lock()
-	defer func() {
-		j := l.journalLocked()
-		l.mu.Unlock()
-		l.write(j)
-	}()
-	for _, c := range append(m.Effects(), m.Instruments()...) {
+	for _, c := range cs {
 		if !slices.ContainsFunc(l.found, func(f Found) bool { return f.ID == PlugID(c) }) {
 			l.found = append(l.found, Found{ID: PlugID(c), Class: c, Path: path})
 		}
 	}
 	sortFound(l.found)
+	l.mu.Unlock()
+	if unlisted {
+		return l.saveCache()
+	}
 	return nil
+}
+
+// ClearCache empties the cache, so the next library loads every module of
+// a bundle that lists nothing again, once the scan is done.
+func (l *Library) ClearCache() error {
+	<-l.scanned
+	l.mu.Lock()
+	clear(l.made)
+	l.mu.Unlock()
+	return l.saveCache()
 }
 
 // Find is a [plug.Finder]: it registers the plugin of id, a VST3
