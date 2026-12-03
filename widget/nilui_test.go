@@ -66,12 +66,18 @@ func TestEverySetterTakesANilUI(t *testing.T) {
 		"Split.SetShare":         func() { NewSplit(newSpot(1, 1), newSpot(1, 1)).SetShare(0.3, u) },
 		"VirtualList.SetKeys":    func() { NewVirtualList(func(Key) gunim.Node { return newSpot(1, 1) }).SetKeys([]Key{"a"}, u) },
 		"List.SetSelected":       func() { NewList().SetSelected("a", u) },
+		"List.SetCursor": func() {
+			l := NewList()
+			Sync(l, u, []string{"a", "b"}, func(s string) Key { return Key(s) }, func(string) *spot { return newSpot(1, 1) }, nil)
+			l.SetCursor("b", u)
+		},
 		"List Sync": func() {
 			Sync(NewList(), u, []string{"a", "b"}, func(s string) Key { return Key(s) }, func(string) *spot { return newSpot(1, 1) }, nil)
 		},
 		"SidePages.SetItems":      func() { NewSidePages(nil).SetItems([]SideItem{{Key: "a", Title: "A", Badge: "1"}}, u) },
 		"SidePages.SetSelected":   func() { NewSidePages(nil).SetSelected("a", u) },
 		"SidePages.SetFootShown":  func() { NewSidePages(newSpot(1, 1)).SetFootShown(true, u) },
+		"SidePages.SetPageOpen":   func() { NewSidePages(nil).SetPageOpen(true, u) },
 		"SidePages.Show":          func() { NewSidePages(nil).Show(newSpot(1, 1), "a", u) },
 		"Badge.SetHidden":         func() { NewBadge("b").SetHidden(true, u) },
 		"CellGrid.FadeColors":     func() { NewCellGrid().FadeColors(u) },

@@ -110,6 +110,7 @@ var structs = []any{
 	(*widget.Image)(nil),
 	(*widget.Keyboard)(nil),
 	(*widget.Label)(nil),
+	(*widget.Labelled)(nil),
 	(*widget.Link)(nil),
 	(*widget.List)(nil),
 	(*widget.LiveGraph)(nil),

@@ -551,3 +551,40 @@ func stageSideWith(t *testing.T, items []SideItem) (*SidePages, *gunim.Window, *
 	w, run := stage(t, &frame{child: s, size: geom.Sz(800, 600)})
 	return s, w, stageUI(t, w, run), run
 }
+
+// A row joining under another, as a person under the share they are
+// in, never draws over the row under it: on every frame as it grows in
+// and as it shrinks out, the row under starts below where it ends.
+func TestSidePagesAJoiningRowNeverCoversTheNext(t *testing.T) {
+	s, _, u, run := stageSide(t)
+	items := sideItems()
+	more := slices.Insert(slices.Clone(items), 5,
+		SideItem{Key: "new", Title: "Anna", Icon: icon.User, Indent: 1,
+			Buttons: []SideButton{{Icon: icon.X, Tooltip: "Disconnect"}}})
+	box := func(k Key) (geom.Rect, bool) {
+		r, ok := s.list.rows[k]
+		if !ok {
+			return geom.Rect{}, false
+		}
+		return u.Bounds(r)
+	}
+	check := func(what string, frames int) {
+		t.Helper()
+		for i := range frames {
+			run(1)
+			n, ok := box("new")
+			if !ok {
+				continue
+			}
+			c, _ := box("c")
+			if n.Max.Y > c.Min.Y+0.01 {
+				t.Fatalf("%s, frame %d: the row ends at %v, over the row under it, which starts at %v",
+					what, i, n.Max.Y, c.Min.Y)
+			}
+		}
+	}
+	s.SetItems(more, u)
+	check("growing in", 60)
+	s.SetItems(items, u)
+	check("shrinking out", 90)
+}

@@ -2,6 +2,7 @@ package widget
 
 import (
 	"image/color"
+	"time"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/access"
@@ -27,7 +28,9 @@ var (
 // problems beside a row, or "new". It grows and fades in as it is
 // shown, and shrinks and fades out as it is hidden, keeping its words
 // while it goes; in a [Flex] with PartGaps, the gap beside it grows and
-// shrinks with it. It takes no keys.
+// shrinks with it. Once laid out, a new Text fades in as the words
+// before fade out, its width gliding from theirs, and a new Ink fades
+// in from the colour before, all on [Quick]. It takes no keys.
 type Badge struct {
 	anim.Group
 	// Text is what it says.
@@ -47,12 +50,18 @@ type Badge struct {
 	said   string
 	shaped shapedText
 	laid   bool
+	// swap fades the words and the ink from what they were, and wasRun
+	// holds the words before, shaped; grew is how far the last step took
+	// the width.
+	swap   *textSwap
+	wasRun shapedText
+	grew   float32
 }
 
 // NewBadge returns a badge saying text, shown.
 func NewBadge(text string) *Badge {
-	b := &Badge{Text: text, shown: anim.NewFloat(0)}
-	b.Add(b.shown)
+	b := &Badge{Text: text, shown: anim.NewFloat(0), swap: newTextSwap()}
+	b.Add(b.shown, b.swap)
 	return b
 }
 
@@ -78,6 +87,19 @@ func (b *Badge) ink(th *theme.Live) color.NRGBA {
 	return Accent.Get(th)
 }
 
+// Step implements [gunim.Animator], and keeps how far the width moved
+// as the words changed.
+func (b *Badge) Step(dt time.Duration) bool {
+	moving := b.Group.Step(dt)
+	b.grew = b.swap.grew.W * clamp01(b.shown.Value())
+	return moving
+}
+
+// SizeMoved implements [gunim.SizeMover]: the badge's width glides as
+// its words change, so what stands beside it in a [Flex] keeps beside
+// it. Its growing in and out reaches a Flex through [Badge.Shown].
+func (b *Badge) SizeMoved() geom.Size { return geom.Sz(b.grew, 0) }
+
 // Layout implements [gunim.Node]: as wide as its words, times how far
 // it has grown in.
 func (b *Badge) Layout(c gunim.Constraints, f gunim.Frame, _ gunim.Children) geom.Size {
@@ -100,13 +122,18 @@ func (b *Badge) Layout(c gunim.Constraints, f gunim.Frame, _ gunim.Children) geo
 		b.shown.Animate(0, Settle.Get(th))
 	}
 	b.laid = true
-	t := min(max(b.shown.Value(), 0), 1)
-	if t < 0.001 || b.said == "" {
+	t := clamp01(b.shown.Value())
+	if b.said == "" {
 		return geom.Size{}
 	}
 	run := b.shaped.shape(faceIn(Font, th), b.said, BadgeSize.Get(th))
-	w := run.Advance + 2*BadgePadding.Get(th)
-	return c.Constrain(geom.Sz(w*t, BadgeHeight.Get(th)))
+	h := BadgeHeight.Get(th)
+	// Hidden, it takes its new words at once, and grows in with them.
+	size := b.swap.set(b.said, b.Ink.Key(), geom.Sz(run.Advance+2*BadgePadding.Get(th), h), th, t < 0.001)
+	if t < 0.001 {
+		return geom.Size{}
+	}
+	return c.Constrain(geom.Sz(size.W*t, h))
 }
 
 // Paint implements [gunim.Node].
@@ -117,7 +144,7 @@ func (b *Badge) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 	}
 	th := f.Theme
 	defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: t})()
-	ink := b.ink(th)
+	ink := b.swap.ink(b.ink(th))
 	fill := ink
 	fill.A = uint8(float32(fill.A) * min(max(BadgeTint.Get(th), 0), 1))
 	if b.Back.Key() != "" {
@@ -125,8 +152,13 @@ func (b *Badge) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 	}
 	p.RRect(geom.Rect{Max: box.Point()}, box.H/2, paint.Solid(fill))
 	pad := BadgePadding.Get(th)
-	run := b.shaped.shape(faceIn(Font, th), b.said, BadgeSize.Get(th))
-	run.PaintFaded(p, geom.Pt(pad, box.H/2-run.Height()/2), ink, max(box.W-pad, 0), TextFade.Get(th))
+	room, fade := max(box.W-pad, 0), TextFade.Get(th)
+	if a := b.swap.wasShown(); a > 0 {
+		was := b.wasRun.shape(faceIn(Font, th), b.swap.was, BadgeSize.Get(th))
+		was.PaintFaded(p, geom.Pt(pad, box.H/2-was.Height()/2), faded(ink, a), room, fade)
+	}
+	run := b.shaped.shape(faceIn(Font, th), b.swap.now, BadgeSize.Get(th))
+	run.PaintFaded(p, geom.Pt(pad, box.H/2-run.Height()/2), faded(ink, b.swap.nowShown()), room, fade)
 }
 
 // Shown implements [Partial]: how far the badge has grown in, from 0 to

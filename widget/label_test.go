@@ -1,6 +1,7 @@
 package widget
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/marrasen/gunim"
@@ -182,5 +183,80 @@ func TestANoWrapLabelKeepsItsLinesAndScrollsAcross(t *testing.T) {
 	run(1)
 	if whole.across != 0 {
 		t.Fatalf("Home scrolled to %v", whole.across)
+	}
+}
+
+// textAlphas are how strong the texts in ops are drawn, from 0 to 1: one
+// for each strength, however many runs it is drawn in.
+func textAlphas(ops []paint.Op) []float32 {
+	var out []float32
+	for _, op := range ops {
+		if tx, ok := op.(*paint.TextOp); ok {
+			if a := float32(tx.Color.A) / 255; !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+// A label with Fades fades its new text in as the old fades out, its
+// size gliding from one to the other and its colour fading, on every
+// frame, and rests; one without shows a new text at once.
+func TestLabelFades(t *testing.T) {
+	l := NewLabel("Nobody is in")
+	l.Fades = true
+	plain := NewLabel("Nobody is in")
+	after := newSpot(20, 10)
+	w, run := stage(t, &frame{child: Column(Row(l, after), plain), size: geom.Sz(600, 200)})
+	u := stageUI(t, w, run)
+	th := u.Theme()
+	box := func(n gunim.Node) geom.Rect { r, _ := u.Bounds(n); return r }
+	from := box(l).Size()
+	l.Text, l.Color = "Anna and Kim are in, through the relay", SideFaint
+	plain.Text = l.Text
+	u.Invalidate()
+	run(1)
+	if got, want := box(plain).Size().W, box(l).Size().W; got <= want+10 {
+		t.Fatalf("the label without Fades is %v wide on the frame after, want its new width at once, past %v", got, want)
+	}
+	if a := textAlphas(paintedIn(plain, box(plain).Size(), th)); len(a) != 1 || a[0] < 0.99 {
+		t.Fatalf("the label without Fades paints %v, want its new text whole", a)
+	}
+	to := box(plain).Size()
+	was, two := box(l).Size().W, false
+	for i := range 90 {
+		run(1)
+		s := box(l).Size()
+		if s.W < was-0.5 || s.W-was > 0.3*(to.W-from.W) {
+			t.Fatalf("frame %d: the label %v wide, from %v", i, s.W, was)
+		}
+		if d := after.at.X - (box(l).Max.X + Gap.Get(th)); abs32(d) > 0.01 {
+			t.Fatalf("frame %d: what stands after the label is %v from its end", i, d)
+		}
+		was = s.W
+		a := textAlphas(paintedIn(l, s, th))
+		switch {
+		case len(a) > 2:
+			t.Fatalf("frame %d: %d texts drawn, want two at most", i, len(a))
+		case len(a) == 2:
+			two = true
+		}
+		if c := l.swap.drawn; i == 2 && (c == Ink.Get(th) || c == SideFaint.Get(th)) {
+			t.Fatalf("frame 2: drawn in %v, want on its way between the colours", c)
+		}
+	}
+	if !two {
+		t.Fatal("the old text never faded out under the new")
+	}
+	if abs32(was-to.W) > 0.01 {
+		t.Fatalf("the label rests %v wide, want %v", was, to.W)
+	}
+	if a := textAlphas(paintedIn(l, box(l).Size(), th)); len(a) != 1 || a[0] < 0.99 {
+		t.Fatalf("at rest the label paints %v, want its new text whole", a)
+	}
+	run(30)
+	if !w.Still() {
+		t.Fatal("still asking for frames at rest")
 	}
 }
