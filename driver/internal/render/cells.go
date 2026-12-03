@@ -67,8 +67,12 @@ const (
 
 // cellsState is a renderer's means of drawing cells.
 type cellsState struct {
-	prog        program
-	failed      bool
+	prog   program
+	failed bool
+	// begun is the program begun ahead, and its shaders, not yet asked
+	// how they went: see beginCells.
+	begun       uint32
+	vert, frag  uint32
 	vao, vbo    uint32
 	tex         uint32
 	texW        int
@@ -431,12 +435,13 @@ void main() {
 }
 `
 
-// cellsReady builds what drawing cells needs, once, and reports whether
-// it can.
-func (r *Renderer) cellsReady() bool {
+// beginCells compiles and links the program that draws cells, without
+// asking how that went: in a browser it compiles in the GPU process while
+// the page goes on, and cellsReady asks once the first cells are drawn.
+func (r *Renderer) beginCells() {
 	s := &r.cellsState
-	if s.prog.id != 0 || s.failed {
-		return !s.failed
+	if s.begun != 0 || s.prog.id != 0 || s.failed {
+		return
 	}
 	g := r.GL
 	header := "#version 150\n"
@@ -450,25 +455,37 @@ func (r *Renderer) cellsReady() bool {
 			fragHeader = "#version 300 es\n#extension GL_EXT_blend_func_extended : require\nprecision highp float;\nprecision highp int;\n#define DUAL\n"
 		}
 	}
-	v, err := compile(g, gl.VERTEX_SHADER, header+cellsVertex)
-	if err != nil {
-		s.failed = true
-		return false
+	shader := func(kind uint32, src string) uint32 {
+		sh := g.CreateShader(kind)
+		g.ShaderSource(sh, src)
+		g.CompileShader(sh)
+		return sh
 	}
+	s.vert = shader(gl.VERTEX_SHADER, header+cellsVertex)
+	s.frag = shader(gl.FRAGMENT_SHADER, fragHeader+drawOut+cellsFragment)
+	s.begun = g.CreateProgram()
+	g.AttachShader(s.begun, s.vert)
+	g.AttachShader(s.begun, s.frag)
+	g.BindAttribLocation(s.begun, 0, "a_pos")
+	g.BindAttribLocation(s.begun, 1, "a_px")
+	g.LinkProgram(s.begun)
+}
+
+// cellsReady builds what drawing cells needs, once, and reports whether
+// it can.
+func (r *Renderer) cellsReady() bool {
+	s := &r.cellsState
+	if s.prog.id != 0 || s.failed {
+		return !s.failed
+	}
+	g := r.GL
+	r.beginCells()
+	id, v, f := s.begun, s.vert, s.frag
+	s.begun, s.vert, s.frag = 0, 0, 0
 	defer g.DeleteShader(v)
-	f, err := compile(g, gl.FRAGMENT_SHADER, fragHeader+drawOut+cellsFragment)
-	if err != nil {
-		s.failed = true
-		return false
-	}
 	defer g.DeleteShader(f)
-	id := g.CreateProgram()
-	g.AttachShader(id, v)
-	g.AttachShader(id, f)
-	g.BindAttribLocation(id, 0, "a_pos")
-	g.BindAttribLocation(id, 1, "a_px")
-	g.LinkProgram(id)
-	if g.GetProgrami(id, gl.LINK_STATUS) == gl.FALSE {
+	if g.GetShaderi(v, gl.COMPILE_STATUS) == gl.FALSE || g.GetShaderi(f, gl.COMPILE_STATUS) == gl.FALSE ||
+		g.GetProgrami(id, gl.LINK_STATUS) == gl.FALSE {
 		g.DeleteProgram(id)
 		s.failed = true
 		return false
@@ -911,7 +928,7 @@ func (r *Renderer) cellsTexture(unit uint32, internal int32, format uint32, w, h
 	g.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
 	g.TexParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
 	g.PixelStorei(gl.UNPACK_ALIGNMENT, 1)
-	g.TexImage2D(gl.TEXTURE_2D, 0, internal, int32(w), int32(h), format, gl.UNSIGNED_BYTE, make([]byte, w*h*channels))
+	g.TexImage2D(gl.TEXTURE_2D, 0, internal, int32(w), int32(h), format, gl.UNSIGNED_BYTE, r.zeros(w*h*channels))
 	g.ActiveTexture(gl.TEXTURE0)
 	return tex
 }

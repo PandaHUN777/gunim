@@ -235,8 +235,9 @@ func (c *browserCanvas) draw(s, fill string, e browserExtents, dx float32, sub i
 // pixelBox is where pixels drawn are from the origin, and how many.
 type pixelBox struct{ x0, y0, w, h int }
 
-// platformWarm makes the canvas, and has the browser find its fonts for what is commonest of what no face has, a little
-// at a time, so its frames run on between. It reports whether the browser draws.
+// platformWarm makes the canvas, has the browser find its fonts for what is commonest of what no face has, and parses
+// the fonts of its own a terminal's first screen needs, a little at a time, so its frames run on between. It reports
+// whether the browser draws.
 func platformWarm() bool {
 	// Before the lock, which it takes the first time.
 	f := Default()
@@ -251,6 +252,14 @@ func platformWarm() bool {
 	step(func() {})
 	step(func() { browserFaceOf(f, false).browser.width('中') })
 	step(func() { browserPad.paintsColor() })
+	// The fonts a terminal's first screen is drawn with, parsed now
+	// rather than in the frame that first shows one, which a browser's
+	// one thread takes tens of milliseconds over.
+	step(loadSymbols)
+	for i := range 4 {
+		GoMono(i&1 != 0, i&2 != 0)
+		time.Sleep(time.Millisecond)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	return systemOn && browserPad.ready()

@@ -257,6 +257,7 @@ func openDriver() (*Driver, error) {
 	if err != nil {
 		return nil, err
 	}
+	comp.Browser()
 	d := &Driver{canvas: canvas, g: g, ctx: ctx, comp: comp, quit: make(chan struct{}), rate: 60, fingers: map[int]*Window{}, headingTo: map[*Window]bool{}, held: map[string]heldKey{}}
 	d.bufferLimit = gpuLimit(ctx)
 	d.measure()

@@ -25,19 +25,25 @@ func platformFace(r rune) *font.Face {
 	if !systemOn {
 		return nil
 	}
-	if !symbolsTried {
-		symbolsTried = true
-		for _, data := range [][]byte{symbolData, symbolData2} {
-			if f, err := font.ParseTTF(bytes.NewReader(data)); err == nil {
-				symbolFaces = append(symbolFaces, f)
-				faceOf(f)
-			}
-		}
-	}
+	loadSymbols()
 	for _, f := range symbolFaces {
 		if _, ok := f.NominalGlyph(r); ok {
 			return f
 		}
 	}
 	return nil
+}
+
+// loadSymbols parses the symbol fonts, once. It runs with mu held.
+func loadSymbols() {
+	if symbolsTried {
+		return
+	}
+	symbolsTried = true
+	for _, data := range [][]byte{symbolData, symbolData2} {
+		if f, err := font.ParseTTF(bytes.NewReader(data)); err == nil {
+			symbolFaces = append(symbolFaces, f)
+			faceOf(f)
+		}
+	}
 }
