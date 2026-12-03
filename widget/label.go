@@ -3,6 +3,7 @@ package widget
 import (
 	"image/color"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/marrasen/gunim"
@@ -17,6 +18,11 @@ import (
 //
 // Given no width, as a child of a row with room to spare, it sets each
 // line unbroken; a row that runs short squeezes it, and it wraps.
+//
+// With Fades set, a new Text fades in as the text before fades out, the
+// label's size gliding from the one to the other, and a new Color fades
+// in from the one before, all on [Quick]. Without it, a change shows at
+// once, as for a counter or a clock.
 type Label struct {
 	Text string
 	// Size and Color default to the theme's [TextSize] and [Ink]; set
@@ -38,8 +44,24 @@ type Label struct {
 	// Where there is not, it shows what fits and scrolls sideways with a
 	// sideways scroll, or Shift and the wheel.
 	NoWrap bool
+	// Fades, once laid out, fades a new Text in as the text before fades
+	// out, the size gliding between them, and a new Color in from the one
+	// before, over the time of a [Quick] spring. It is for text that
+	// changes now and then, as a sentence that sums up a state. Leave it
+	// off for text that changes many times a second, as a counter, a
+	// clock or a progress figure: every change would start a fade, and
+	// with two texts drawn at once the figure would read as a blur
+	// trailing a frame behind.
+	Fades bool
 
 	laid laidText
+	// swap fades the text and its colour while Fades is set, and wasLaid
+	// is the text before laid out.
+	swap    *textSwap
+	wasLaid laidText
+	// room is the width the label was last laid out in, which a fading
+	// label's texts are set to while its box glides.
+	room float32
 	sel  textSelection
 	// word is the width of the longest word, for the text, face and size
 	// in wordOf.
@@ -97,23 +119,85 @@ func (l *Label) MinWidth(f gunim.Frame) float32 {
 	return l.word
 }
 
+// wasParagraph is the text before, fading out, laid out as the label's.
+func (l *Label) wasParagraph(f gunim.Frame, width float32) text.Paragraph {
+	if l.NoWrap {
+		width = 0
+	}
+	return l.wasLaid.layout(faceIn(l.Face, f.Theme), l.swap.was, text.Style{Size: l.Size.Get(f.Theme), Align: l.Align, MaxLines: l.MaxLines}, width)
+}
+
+// Step implements [gunim.Animator]: a label with Fades moves while its
+// text or colour fades.
+func (l *Label) Step(dt time.Duration) bool {
+	if l.swap == nil {
+		return false
+	}
+	return l.swap.Step(dt)
+}
+
+// SizeMoved implements [gunim.SizeMover]: a label with Fades glides to
+// the size of its new text.
+func (l *Label) SizeMoved() geom.Size {
+	if l.swap == nil {
+		return geom.Size{}
+	}
+	return l.swap.grew
+}
+
 // Layout implements [gunim.Node].
 func (l *Label) Layout(c gunim.Constraints, f gunim.Frame, _ gunim.Children) geom.Size {
-	return c.Constrain(l.paragraph(f, c.Max.W).Size)
+	size := l.paragraph(f, c.Max.W).Size
+	l.room = c.Max.W
+	if l.Fades {
+		if l.swap == nil {
+			l.swap = newTextSwap()
+		}
+		size = l.swap.set(l.Text, l.Color.Key(), size, f.Theme, false)
+	} else if l.swap != nil {
+		l.swap = nil
+	}
+	return c.Constrain(size)
+}
+
+// placeX is where a paragraph para wide starts in a box w wide, by the
+// label's alignment.
+func (l *Label) placeX(w, para float32) float32 {
+	switch l.Align {
+	case text.AlignCenter:
+		return (w - para) / 2
+	case text.AlignEnd:
+		return w - para
+	case text.AlignStart:
+	}
+	return 0
+}
+
+// paintFade paints the text before fading out under the text now fading
+// in, inside the box as it glides between their sizes. Each is set in
+// the room the label was laid out in, so neither wraps afresh as the box
+// glides.
+func (l *Label) paintFade(p *paint.Painter, f gunim.Frame, box geom.Size) {
+	defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: 1, Clip: true})()
+	ink := l.swap.ink(l.Color.Get(f.Theme))
+	if a := l.swap.wasShown(); a > 0 {
+		was := l.wasParagraph(f, l.room)
+		was.Paint(p, geom.Pt(l.placeX(box.W, was.Size.W), 0), faded(ink, a))
+	}
+	para := l.paragraph(f, l.room)
+	l.sel.x = l.placeX(box.W, para.Size.W)
+	para.Paint(p, geom.Pt(l.sel.x, 0), faded(ink, l.swap.nowShown()))
 }
 
 // Paint implements [gunim.Node]. Given more width than its text needs,
 // it places the text by its alignment.
 func (l *Label) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Children) {
-	para := l.paragraph(f, box.W)
-	var x float32
-	switch l.Align {
-	case text.AlignCenter:
-		x = (box.W - para.Size.W) / 2
-	case text.AlignEnd:
-		x = box.W - para.Size.W
-	case text.AlignStart:
+	if l.swap != nil && (l.swap.fading() || l.swap.size.Active()) {
+		l.paintFade(p, f, box)
+		return
 	}
+	para := l.paragraph(f, box.W)
+	x := l.placeX(box.W, para.Size.W)
 	if l.NoWrap {
 		l.over = max(para.Size.W-box.W, 0)
 		l.across = min(l.across, l.over)
@@ -127,7 +211,11 @@ func (l *Label) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Ch
 		sel := paint.Solid(Selection.Get(f.Theme))
 		paraSpans(para, start, end, func(r geom.Rect) { p.RRect(r.Add(geom.Pt(x, 0)), 3, sel) })
 	}
-	para.Paint(p, geom.Pt(x, 0), l.Color.Get(f.Theme))
+	ink := l.Color.Get(f.Theme)
+	if l.swap != nil {
+		ink = l.swap.ink(ink)
+	}
+	para.Paint(p, geom.Pt(x, 0), ink)
 }
 
 // Selection returns the selected runes' range, start before end.
