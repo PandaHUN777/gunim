@@ -1,17 +1,18 @@
 package widget
 
 import (
-	"fmt"
 	"image/color"
 	"slices"
 	"strings"
 
 	"github.com/marrasen/gunim"
 	"github.com/marrasen/gunim/access"
+	"github.com/marrasen/gunim/anim"
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
+	"github.com/marrasen/gunim/text"
 	"github.com/marrasen/gunim/theme"
 )
 
@@ -52,13 +53,14 @@ type SideItem struct {
 	// place, its selection and the focus ring as rows come and go.
 	Key Key
 	// Title is what the row says, and Sub a smaller, fainter line under
-	// it, as who and where a machine is.
+	// it, as who and where a machine is. Either, cut short, fades out
+	// where it is cut, and the row's tooltip shows both whole.
 	Title, Sub string
 	// Icon stands before the title. Ink colours it; unset, it is [Ink].
 	Icon *icon.Icon
 	Ink  theme.Token[color.NRGBA]
 	// Faint draws the title and the icon in [SideFaint], for a row that
-	// is hidden or idle.
+	// is hidden or idle. Once laid out, they fade to it and back.
 	Faint bool
 	// Heading makes the row a group's heading: bold, faint, with room
 	// above it. It cannot be picked.
@@ -108,7 +110,7 @@ type SideButton struct {
 // by where its row stands from the one shown before, as the old page
 // fades where it stood. A page built again for the same row fades in
 // where it stands. Rows grow in and shrink out as items come and go, badges grow
-// and fade, and the foot folds open and shut. Rows of a group are
+// and fade, a row made faint fades, and the foot folds open and shut. Rows of a group are
 // dragged into a new order.
 //
 // It is for a short list, as a settings pane's: every row is laid out
@@ -317,34 +319,39 @@ func (s *SidePages) SetFootShown(on bool, u *gunim.UI) { s.fold.SetOpen(on, u) }
 // sideRow is a row of a [SidePages] list: its icon, title, the line
 // under it, the app's node, the badge and the buttons, or a heading
 // with its +.
+//
+// Its parts stand in one [Flex] for the row's life. As they change, the
+// row moves them in and out of it in place, so the focus ring stays on
+// a button that stays, and the parts left glide to their new places.
 type sideRow struct {
+	anim.Group
 	s     *SidePages
 	it    SideItem
 	inner *Flex
-	icon  *Icon
-	title *Label
-	sub   *Label
-	words *Flex
+	icon  *sideIcon
+	words *sideWords
 	plus  *IconButton
-	badge *Badge
-	// badged says the row has had a badge, so it keeps it to fade it
-	// out.
-	badged  bool
+	// badge is held by every row that is not a heading, hidden at no
+	// width while the row has none, so the first one grows in.
+	badge   *Badge
 	buttons []*IconButton
-	// shape names the parts the row holds, built again only when it
-	// changes.
-	shape string
+	// faint is how far the title and the icon have faded to [SideFaint],
+	// from 0 to 1, and laid says the row has been laid out, after which
+	// it moves.
+	faint *anim.Float
+	laid  bool
 	// tip shows the title and the line under it whole when either is
-	// cut short, measured from titleRun and subRun.
-	tip              PartTip
-	titleRun, subRun shapedText
+	// cut short.
+	tip PartTip
 }
 
 func newSideRow(s *SidePages, it SideItem) *sideRow {
-	r := &sideRow{s: s, icon: NewIcon(nil, ""), title: NewLabel(""), sub: NewLabel(""), badge: NewBadge("")}
-	r.title.MaxLines, r.sub.MaxLines = 1, 1
-	r.sub.Size, r.sub.Color = SideSubSize, SideFaint
-	r.words = Column(r.title, r.sub)
+	r := &sideRow{s: s, badge: NewBadge(""), faint: anim.NewFloat(0)}
+	r.Add(r.faint)
+	r.icon, r.words = &sideIcon{r: r}, &sideWords{r: r}
+	r.inner = Row()
+	r.inner.Cross, r.inner.Gap = CrossCenter, SideRowGap
+	r.inner.Grow(r.words, 1)
 	r.plus = NewIconButton(icon.Plus, "")
 	r.plus.OnClick = func(u *gunim.UI) gunim.Intent {
 		if r.s.OnPlus == nil {
@@ -356,64 +363,33 @@ func newSideRow(s *SidePages, it SideItem) *sideRow {
 	return r
 }
 
-// set shows it, building the row's parts again where they changed: in
-// the tree, through u, once the row is in it.
+// set shows it, moving the row's parts in and out of its Flex where they
+// changed: in the tree, through u, once the row is in it.
 func (r *sideRow) set(it SideItem, u *gunim.UI) {
-	old := r.inner
 	r.it = it
-	r.title.Text, r.sub.Text = it.Title, it.Sub
-	r.title.Face, r.title.Size, r.title.Color = Font, TextSize, Ink
-	r.icon.Icon, r.icon.Size, r.icon.Color = it.Icon, IconSize, Ink
-	if it.Ink.Key() != "" {
-		r.icon.Color = it.Ink
-	}
-	if it.Faint {
-		r.title.Color, r.icon.Color = SideFaint, SideFaint
-	}
 	kids := []gunim.Node{}
-	shape := ""
-	switch {
-	case it.Heading:
-		r.title.Face, r.title.Color = BoldFont, SideFaint
-		kids = append(kids, r.title, NewSpacer())
-		shape = "h"
+	if it.Heading {
+		kids = append(kids, r.words)
 		if it.Plus != "" {
 			r.plus.Tooltip = it.Plus
 			kids = append(kids, r.plus)
-			shape += "+"
 		}
-		r.inner = r.build(kids, shape, u, old)
+		r.place(kids, u)
 		return
-	case it.Head:
-		r.icon.Size = SideHeadIcon
-		r.title.Face, r.title.Size = BoldFont, SideHeadSize
 	}
 	if it.Icon != nil {
 		kids = append(kids, r.icon)
-		shape += "i"
 	}
-	if it.Sub != "" || it.Head {
-		kids = append(kids, r.words)
-		shape += "w"
-	} else {
-		kids = append(kids, r.title)
-		shape += "t"
-	}
-	kids = append(kids, NewSpacer())
+	kids = append(kids, r.words)
 	if it.Trail != nil {
 		kids = append(kids, it.Trail)
-		shape += fmt.Sprintf("T%p", it.Trail)
 	}
 	r.badge.SetHidden(it.Badge == "", u)
 	if it.Badge != "" {
 		r.badge.Text = it.Badge
-		r.badged = true
 	}
 	r.badge.Ink = it.BadgeInk
-	if r.badged {
-		kids = append(kids, r.badge)
-		shape += "b"
-	}
+	kids = append(kids, r.badge)
 	for len(r.buttons) < len(it.Buttons) {
 		i := len(r.buttons)
 		b := NewIconButton(nil, "")
@@ -431,29 +407,42 @@ func (r *sideRow) set(it SideItem, u *gunim.UI) {
 		b.Ink = sb.Ink
 		kids = append(kids, b)
 	}
-	shape += strings.Repeat("B", len(it.Buttons))
-	r.inner = r.build(kids, shape, u, old)
+	r.place(kids, u)
 }
 
-// build is the row's inner row of kids, made again only when its shape
-// changed, and put in the tree in place of old.
-func (r *sideRow) build(kids []gunim.Node, shape string, u *gunim.UI, old *Flex) *Flex {
-	if shape == r.shape && old != nil {
-		return old
+// place makes kids the parts of the row's Flex, in order. Once in the
+// tree, a part that stays is moved, never taken out, so it keeps the
+// keyboard; a part gone leaves after the new ones are in.
+func (r *sideRow) place(kids []gunim.Node, u *gunim.UI) {
+	was := r.inner.kids
+	if slices.Equal(was, kids) {
+		return
 	}
-	r.shape = shape
-	inner := Row(kids...)
-	inner.Cross, inner.Gap = CrossCenter, SideRowGap
-	for _, k := range kids {
-		if _, ok := k.(*Spacer); ok {
-			inner.Grow(k, 1)
+	r.inner.kids = kids
+	if u == nil {
+		return
+	}
+	for i, k := range kids {
+		u.InsertAt(r.inner, i, k)
+	}
+	for _, k := range was {
+		if !slices.Contains(kids, k) {
+			u.Remove(k)
 		}
 	}
-	if u != nil && old != nil {
-		u.Remove(old)
-		u.Insert(r, inner)
+}
+
+// ink is the colour of the row's title, or of its icon when ofIcon is
+// set, faded toward [SideFaint] as far as the row is faint.
+func (r *sideRow) ink(th *theme.Live, ofIcon bool) color.NRGBA {
+	c := Ink.Get(th)
+	switch {
+	case r.it.Heading:
+		return SideFaint.Get(th)
+	case ofIcon && r.it.Ink.Key() != "":
+		c = r.it.Ink.Get(th)
 	}
-	return inner
+	return anim.MixColor(c, SideFaint.Get(th), min(max(r.faint.Value(), 0), 1))
 }
 
 // Children implements [gunim.Composite].
@@ -470,6 +459,13 @@ func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children
 	case r.it.Head:
 		height = SideHeadHeight.Get(th)
 	}
+	faint := anim.OnOff(r.it.Faint && !r.it.Heading)
+	if r.laid {
+		r.faint.Animate(faint, Quick.Get(th))
+	} else {
+		r.faint.Jump(faint)
+	}
+	r.laid = true
 	inset := SideRowInset.Get(th)
 	for k := range kids.All {
 		if k.Node() != r.inner {
@@ -508,13 +504,8 @@ func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
 // tipText is the row's title, and the line under it, when either is
 // cut short where it is laid out, and "" when both fit.
 func (r *sideRow) tipText(u *gunim.UI) string {
-	th := u.Theme()
-	cut := func(l *Label, run *shapedText) bool {
-		box, ok := u.Bounds(l)
-		return ok && l.Text != "" && run.shape(faceIn(l.Face, th), l.Text, l.Size.Get(th)).Advance > box.Size().W+0.5
-	}
-	subCut := r.it.Sub != "" && cut(r.sub, &r.subRun)
-	if !subCut && !cut(r.title, &r.titleRun) {
+	box, ok := u.Bounds(r.words)
+	if !ok || !r.words.cut(u.Theme(), box.Size().W) {
 		return ""
 	}
 	if r.it.Sub == "" {
@@ -536,6 +527,86 @@ func (r *sideRow) Access() access.Info {
 		info.State |= access.StateSelected
 	}
 	return info
+}
+
+// sideWords is a row's title, and the line under it where the row has
+// one. Words cut short fade out where they are cut, and the row's
+// tooltip shows them whole.
+type sideWords struct {
+	r                *sideRow
+	titleRun, subRun shapedText
+}
+
+// two reports whether the words take two lines.
+func (w *sideWords) two() bool { return !w.r.it.Heading && (w.r.it.Sub != "" || w.r.it.Head) }
+
+// runs are the title and the line under it, shaped in th.
+func (w *sideWords) runs(th *theme.Live) (title, sub text.Run) {
+	face, size := Font, TextSize
+	switch {
+	case w.r.it.Heading:
+		face = BoldFont
+	case w.r.it.Head:
+		face, size = BoldFont, SideHeadSize
+	}
+	title = w.titleRun.shape(faceIn(face, th), w.r.it.Title, size.Get(th))
+	if w.two() {
+		sub = w.subRun.shape(faceIn(Font, th), w.r.it.Sub, SideSubSize.Get(th))
+	}
+	return title, sub
+}
+
+// cut reports whether the title or the line under it is longer than
+// width.
+func (w *sideWords) cut(th *theme.Live, width float32) bool {
+	title, sub := w.runs(th)
+	return max(title.Advance, sub.Advance) > width+0.5
+}
+
+// Layout implements [gunim.Node]: as wide as the longer line, and as
+// tall as the lines with the theme's [Gap] between them.
+func (w *sideWords) Layout(c gunim.Constraints, f gunim.Frame, _ gunim.Children) geom.Size {
+	title, sub := w.runs(f.Theme)
+	h := title.Height()
+	if w.two() {
+		h += Gap.Get(f.Theme) + sub.Height()
+	}
+	return c.Constrain(geom.Sz(max(title.Advance, sub.Advance), h))
+}
+
+// Paint implements [gunim.Node]: each line fading out over [TextFade]
+// where it is cut at the box's end.
+func (w *sideWords) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Children) {
+	th := f.Theme
+	title, sub := w.runs(th)
+	fade := TextFade.Get(th)
+	title.PaintFaded(p, geom.Point{}, w.r.ink(th, false), box.W, fade)
+	if w.two() {
+		sub.PaintFaded(p, geom.Pt(0, title.Height()+Gap.Get(th)), SideFaint.Get(th), box.W, fade)
+	}
+}
+
+// sideIcon is a row's icon, coloured as the row's ink fades.
+type sideIcon struct{ r *sideRow }
+
+// size is the icon's size: larger on the head.
+func (i *sideIcon) size(th *theme.Live) float32 {
+	if i.r.it.Head {
+		return SideHeadIcon.Get(th)
+	}
+	return IconSize.Get(th)
+}
+
+// Layout implements [gunim.Node].
+func (i *sideIcon) Layout(c gunim.Constraints, f gunim.Frame, _ gunim.Children) geom.Size {
+	s := i.size(f.Theme)
+	return c.Constrain(geom.Sz(s, s))
+}
+
+// Paint implements [gunim.Node]: the icon centred in its box.
+func (i *sideIcon) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim.Children) {
+	s := i.size(f.Theme)
+	drawIcon(p, f.Theme, i.r.it.Icon, geom.Rc((box.W-s)/2, (box.H-s)/2, s, s), i.r.ink(f.Theme, true), 1)
 }
 
 // sideLine is the line between the list and the page.

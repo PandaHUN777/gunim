@@ -182,6 +182,9 @@ func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 			if u != nil {
 				u.Insert(l, r)
 			}
+			if r.presence == gunim.Exiting {
+				r.presence = gunim.Entering
+			}
 			if update != nil {
 				if typed, ok := r.child.(N); ok {
 					update(typed, item, u)
@@ -214,6 +217,7 @@ func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 		if r, ok := l.rows[k]; ok {
 			// A row that came at once still goes as any row does.
 			r.instant = false
+			r.presence = gunim.Exiting
 			u.Remove(r)
 		}
 	}
@@ -228,11 +232,13 @@ func Sync[T any, N gunim.Node](l *List, u *gunim.UI, items []T,
 
 // Children implements [gunim.Composite]: the rows [Sync] kept before the
 // list was mounted, which join the tree with it. The engine reads it only
-// then; later rows come and go through the UI.
+// as the list joins the tree; later rows come and go through the UI. A
+// row on its way out is left out, so a list mounted again does not bring
+// it back.
 func (l *List) Children() []gunim.Node {
 	out := make([]gunim.Node, 0, len(l.order))
 	for _, k := range l.order {
-		if r, ok := l.rows[k]; ok {
+		if r, ok := l.rows[k]; ok && r.presence != gunim.Exiting {
 			out = append(out, r)
 		}
 	}

@@ -1,6 +1,7 @@
 package widget
 
 import (
+	"image/color"
 	"slices"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/input"
+	"github.com/marrasen/gunim/paint"
 )
 
 // sideItems are a head, a group with a + and two rows that move, and a
@@ -249,6 +251,102 @@ func TestSidePagesBadgesFade(t *testing.T) {
 	if was < 0.99 || r.badge.Text != "2 problems" {
 		t.Fatalf("the badge rests at %v saying %q", was, r.badge.Text)
 	}
+	// A row that never had a badge grows its first one in the same way.
+	c := rowOfSide(t, s, "c")
+	inner = c.inner
+	items[5].Badge = "new"
+	s.SetItems(items, u)
+	was = c.badge.shown.Value()
+	for i := range 60 {
+		run(1)
+		v := c.badge.shown.Value()
+		if v < was-0.01 || (i == 0 && v > 0.5) {
+			t.Fatalf("frame %d: the first badge at %v from %v", i, v, was)
+		}
+		was = v
+	}
+	if was < 0.99 || c.inner != inner {
+		t.Fatalf("the first badge rests at %v; parts built again: %v", was, c.inner != inner)
+	}
+}
+
+// The keyboard stays on a row's button as the row's parts change: a
+// first badge, a node of the app's own and another button.
+func TestSidePagesKeepFocusAsARowChanges(t *testing.T) {
+	s, _, u, run := stageSide(t)
+	a := rowOfSide(t, s, "a")
+	star := a.buttons[0]
+	u.Focus(star)
+	run(1)
+	items := sideItems()
+	items[3].Badge = "default"
+	items[3].Trail = newSpot(20, 10)
+	items[3].Buttons = append(items[3].Buttons, SideButton{Icon: icon.Trash, Tooltip: "Remove it"})
+	s.SetItems(items, u)
+	run(30)
+	if got := u.Focused(); got != star {
+		t.Fatalf("the keyboard is on %T, want the star button still", got)
+	}
+	items[3].Trail = newSpot(30, 10)
+	items[3].Buttons = items[3].Buttons[:1]
+	s.SetItems(items, u)
+	run(30)
+	if got := u.Focused(); got != star {
+		t.Fatalf("after a new trail and fewer buttons the keyboard is on %T, want the star button", got)
+	}
+}
+
+// rowInk is the colour of the first words painted in the row with key k.
+func rowInk(t *testing.T, w *gunim.Window, s *SidePages, u *gunim.UI, k Key) color.NRGBA {
+	t.Helper()
+	box := rowBox(t, s, u, k)
+	for _, op := range w.Offscreen().Ops() {
+		if op, ok := op.(*paint.TextOp); ok && box.Contains(op.Transform.Apply(geom.Point{})) {
+			return op.Color
+		}
+	}
+	t.Fatalf("no words painted in row %q", k)
+	return color.NRGBA{}
+}
+
+// A row made faint fades to the faint colour on every frame, and back.
+func TestSidePagesFaintFades(t *testing.T) {
+	s, w, u, run := stageSide(t)
+	th := u.Theme()
+	ink, faint := Ink.Get(th), SideFaint.Get(th)
+	far := func(c color.NRGBA) float32 {
+		d := func(a, b uint8) float32 { return float32(max(a, b) - min(a, b)) }
+		return (d(c.R, faint.R) + d(c.G, faint.G) + d(c.B, faint.B)) /
+			(d(ink.R, faint.R) + d(ink.G, faint.G) + d(ink.B, faint.B))
+	}
+	items := sideItems()
+	items[5].Faint = true
+	s.SetItems(items, u)
+	was := float32(1)
+	for i := range 60 {
+		run(1)
+		v := far(rowInk(t, w, s, u, "c"))
+		if v > was+0.01 || (i == 0 && v < 0.5) {
+			t.Fatalf("frame %d: the title %v of the way from faint, was %v", i, v, was)
+		}
+		was = v
+	}
+	if was > 0.01 {
+		t.Fatalf("the faint title rests %v of the way from faint", was)
+	}
+	items[5].Faint = false
+	s.SetItems(items, u)
+	for i := range 60 {
+		run(1)
+		v := far(rowInk(t, w, s, u, "c"))
+		if v < was-0.01 || (i == 0 && v > 0.5) {
+			t.Fatalf("frame %d: the title coming back %v of the way from faint, was %v", i, v, was)
+		}
+		was = v
+	}
+	if was < 0.99 {
+		t.Fatalf("the title rests %v of the way from faint", was)
+	}
 }
 
 // The foot folds open under the list on every frame, the list giving it
@@ -357,9 +455,20 @@ func TestSidePagesPaintsInsideItsBox(t *testing.T) {
 	if out := spills(w.Offscreen().Ops(), geom.Sz(800, 600), 3); len(out) > 0 {
 		t.Fatalf("painted outside: %v", out)
 	}
-	title, _ := u.Bounds(rowOfSide(t, s, "b").title)
+	title, _ := u.Bounds(rowOfSide(t, s, "b").words)
 	if row := rowBox(t, s, u, "b"); title.Max.X > row.Max.X || title.Size().H > 32 {
 		t.Fatalf("the long title takes %v, past its row %v", title, row)
+	}
+	// It fades out where it is cut, with no "…".
+	row := rowBox(t, s, u, "b")
+	faded := false
+	for _, op := range w.Offscreen().Ops() {
+		if op, ok := op.(*paint.TextOp); ok && row.Contains(op.Transform.Apply(geom.Point{})) {
+			faded = faded || op.FadeTo > op.FadeFrom
+		}
+	}
+	if !faded {
+		t.Fatal("the long title is not faded where it is cut")
 	}
 	if got := rowOfSide(t, s, "b").tipText(u); got != items[4].Title {
 		t.Fatalf("the cut title's tooltip says %q", got)

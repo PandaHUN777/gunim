@@ -175,3 +175,26 @@ func TestTabReachesARowsControlsInTheOrderShown(t *testing.T) {
 		t.Fatalf("Tab went to %v, want a then b, as shown", got)
 	}
 }
+
+// A row on its way out is not among the list's children, so a list
+// mounted again, which the engine fills from them, does not bring it back.
+func TestListChildrenLeaveOutRowsLeaving(t *testing.T) {
+	l := NewList()
+	build := func(k Key) *block { return &block{key: k, h: 40} }
+	Sync(l, nil, []Key{"a", "b"}, func(k Key) Key { return k }, build, nil)
+	w, run := stage(t, l)
+	u := stageUI(t, w, run)
+	run(10)
+	Sync(l, u, []Key{"a"}, func(k Key) Key { return k }, build, nil)
+	for i := range 3 {
+		if got := len(l.Children()); got != 1 {
+			t.Fatalf("frame %d: %d children with b leaving, want a alone", i, got)
+		}
+		run(1)
+	}
+	// b coming back while it leaves is a child again.
+	Sync(l, u, []Key{"a", "b"}, func(k Key) Key { return k }, build, nil)
+	if got := len(l.Children()); got != 2 {
+		t.Fatalf("%d children with b back, want 2", got)
+	}
+}
