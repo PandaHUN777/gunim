@@ -37,6 +37,9 @@ type Control struct {
 	// Tooltip says what the control does, or why it cannot: a popup shows it once the pointer has rested on the
 	// control, disabled too, and a screen reader reads it as the name where the control shows none.
 	Tooltip string
+	// whole is the control's words, set by a control whose words are cut short where they are laid out: the
+	// tooltip shows them whole when the control has no Tooltip of its own.
+	whole string
 	// KeepFocus leaves the keyboard where it is when the control is clicked, as a toolbar's buttons do; Tab still
 	// reaches it.
 	KeepFocus bool
@@ -129,10 +132,14 @@ func (c *Control) showTip(e input.Event, u *gunim.UI, n gunim.Node) {
 	c.tip.handle(e, u, n, words, tipDelay)
 }
 
-// tipText is what the control's tooltip says: Why while it is disabled with one, else Tooltip.
+// tipText is what the control's tooltip says: Why while it is disabled with one, else Tooltip, else its words
+// whole where they are cut short.
 func (c *Control) tipText() string {
 	if c.Disabled && c.Why != "" {
 		return c.Why
+	}
+	if c.Tooltip == "" {
+		return c.whole
 	}
 	return c.Tooltip
 }

@@ -56,6 +56,10 @@ func spills(ops []paint.Op, box geom.Size, reach float32) []string {
 			}
 		case *paint.TextOp:
 			for _, g := range op.Glyphs {
+				if op.FadeTo > op.FadeFrom && g.At.X >= op.FadeTo {
+					// Faded out by FadeTo, nothing past it shows.
+					continue
+				}
 				if at := op.Transform.Apply(g.At); at.X < within.Min.X || at.X > within.Max.X {
 					out = append(out, fmt.Sprintf("a glyph at %v", at))
 					break
