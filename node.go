@@ -223,6 +223,19 @@ type Transitioner interface {
 	Transition(p Presence, f Frame) (settled bool)
 }
 
+// A LoneLeaver is a [Transitioner] that animates out only when it is
+// itself removed. While a node above it leaves, the engine does not tell
+// it, so it stands as it is, holding nothing up, while what holds it
+// goes. LeavesAlone reports whether it does so right now.
+//
+// It suits a part that comes and goes within something else, as a
+// button in a row: taken from the row it shrinks out, but with the whole
+// row taken away it stays put, and only the row squashes and fades.
+type LoneLeaver interface {
+	Transitioner
+	LeavesAlone() bool
+}
+
 // A Focusable is a node keyboard focus can move to: by a click, which
 // focuses the nearest Focusable at or above the node hit, and by Tab,
 // which visits them in the order they are painted. Focusable reports

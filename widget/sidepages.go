@@ -474,11 +474,44 @@ func (r *sideRow) place(kids []gunim.Node, u *gunim.UI) {
 			u.InsertAt(r.inner, i, k)
 		}
 	}
+	r.keepFocus(order, kids, u)
 	for _, k := range order {
 		if !slices.Contains(kids, k) {
 			u.Remove(k)
 		}
 	}
+}
+
+// keepFocus moves the keyboard off a part about to leave the row, onto
+// the nearest button in order that stays, the one before it first, or
+// onto the list when none does.
+func (r *sideRow) keepFocus(order, kids []gunim.Node, u *gunim.UI) {
+	focused := u.Focused()
+	if focused == nil {
+		return
+	}
+	at := slices.IndexFunc(order, func(k gunim.Node) bool {
+		f, ok := k.(*Fold)
+		return ok && f.child == focused && !slices.Contains(kids, k)
+	})
+	if at < 0 {
+		return
+	}
+	for d := 1; d < len(order); d++ {
+		for _, i := range []int{at - d, at + d} {
+			if i < 0 || i >= len(order) || !slices.Contains(kids, order[i]) {
+				continue
+			}
+			f, ok := order[i].(*Fold)
+			if !ok {
+				continue
+			}
+			if b, ok := f.child.(*IconButton); ok && b.Focusable() && u.Focus(b) {
+				return
+			}
+		}
+	}
+	u.Focus(r.s.list)
 }
 
 // mergeNodes returns next with the nodes of prev that are not in it kept

@@ -4193,7 +4193,8 @@ func meets(a, b geom.Rect) bool {
 // settle runs each node's transition and records whether it has
 // finished. A node inherits Exiting from its ancestors: when a panel
 // leaves, everything inside it is leaving too, and the panel waits for
-// its children to agree they are done.
+// its children to agree they are done. A [LoneLeaver] that leaves alone
+// is not told, and stands still as the panel goes.
 func (u *UI) settle(s *state, inherited Presence, f Frame) bool {
 	f = scoped(f, s.node)
 	p := s.presence
@@ -4206,7 +4207,9 @@ func (u *UI) settle(s *state, inherited Presence, f Frame) bool {
 			settled = false
 		}
 	}
-	if t, ok := s.node.(Transitioner); ok && p != Present {
+	if l, ok := s.node.(LoneLeaver); ok && p == Exiting && s.presence != Exiting && l.LeavesAlone() {
+		// Only what holds it is leaving.
+	} else if t, ok := s.node.(Transitioner); ok && p != Present {
 		if !t.Transition(p, f) {
 			settled = false
 		}

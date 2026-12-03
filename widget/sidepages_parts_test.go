@@ -2,11 +2,13 @@ package widget
 
 import (
 	"image/color"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/marrasen/gunim"
+	"github.com/marrasen/gunim/geom"
 	"github.com/marrasen/gunim/icon"
 	"github.com/marrasen/gunim/input"
 	"github.com/marrasen/gunim/paint"
@@ -121,13 +123,28 @@ func TestSidePagesNoBadgeNoGap(t *testing.T) {
 	items := sideItems()
 	items[3].Badge = "default"
 	s.SetItems(items, u)
-	run(1)
-	_, now := wordsEdges(t, s, u, "a")
-	if end-now > 6 {
-		t.Fatalf("the words lost %v on the badge's first frame", end-now)
+	// On every frame the words only ever give up room, a little on the
+	// first and never more than a quarter of the whole in one, and the
+	// star, right of the badge, never moves.
+	ends := make([]float32, 1, 121)
+	ends[0] = end
+	for i := range 120 {
+		run(1)
+		_, now := wordsEdges(t, s, u, "a")
+		if was := ends[len(ends)-1]; now > was+0.01 || (i == 0 && was-now > 6) {
+			t.Fatalf("frame %d: the words end at %v, from %v", i, now, was)
+		}
+		if b, _ := u.Bounds(a.buttons[0]); abs32(b.Min.X-star.Min.X) > 0.01 {
+			t.Fatalf("frame %d: the star moved to %v from %v", i, b.Min.X, star.Min.X)
+		}
+		ends = append(ends, now)
 	}
-	run(120)
-	_, rest := wordsEdges(t, s, u, "a")
+	rest := ends[len(ends)-1]
+	for i := 1; i < len(ends); i++ {
+		if step := ends[i-1] - ends[i]; step > (end-rest)/4 {
+			t.Fatalf("frame %d: the words lost %v of %v in one frame", i-1, step, end-rest)
+		}
+	}
 	bdg, _ := u.Bounds(a.badge)
 	if got := bdg.Min.X - rest; abs32(got-8) > 0.5 {
 		t.Fatalf("%v between the words and the badge, want 8", got)
@@ -177,5 +194,76 @@ func TestSidePagesInkFades(t *testing.T) {
 	}
 	if was > 0.01 {
 		t.Fatalf("the icon rests %v of the way from red", was)
+	}
+}
+
+// A whole row taken away squashes and fades with its parts standing
+// still: on every frame its icon, words and buttons keep the x in the
+// row and the width they had, as the list slides the row out whole.
+func TestSidePagesRowLeavesWithPartsStill(t *testing.T) {
+	s, _, u, run := stageSide(t)
+	a := rowOfSide(t, s, "a")
+	parts := []gunim.Node{a.icon, a.words, a.buttons[0], a.buttons[1]}
+	names := []string{"icon", "words", "star", "eye"}
+	// x is where p starts in the row, and the row's own box.
+	x := func(p gunim.Node) (geom.Rect, bool) {
+		b, ok := u.Bounds(p)
+		in, _ := u.Bounds(a)
+		return b.Add(geom.Pt(-in.Min.X, 0)), ok
+	}
+	rest := make([]geom.Rect, len(parts))
+	for i, p := range parts {
+		rest[i], _ = x(p)
+	}
+	items := sideItems()
+	s.SetItems(slices.Delete(slices.Clone(items), 3, 4), u)
+	frames := 0
+	for i := range 90 {
+		run(1)
+		if !u.Holds(a) {
+			break
+		}
+		frames++
+		for j, p := range parts {
+			b, ok := x(p)
+			if !ok {
+				continue
+			}
+			if abs32(b.Min.X-rest[j].Min.X) > 0.01 || abs32(b.Size().W-rest[j].Size().W) > 0.01 {
+				t.Fatalf("frame %d: the %s at x %v, %v wide; it stood at x %v, %v wide",
+					i, names[j], b.Min.X, b.Size().W, rest[j].Min.X, rest[j].Size().W)
+			}
+		}
+	}
+	if frames < 3 {
+		t.Fatalf("the row left in %d frames, want it to squash out", frames)
+	}
+	if u.Holds(a) {
+		t.Fatal("the row taken away never left")
+	}
+}
+
+// A focused button taken from a row hands the focus to the row's
+// nearest button left, and with none left, to the list.
+func TestSidePagesFocusStaysAsAButtonGoes(t *testing.T) {
+	s, _, u, run := stageSide(t)
+	a := rowOfSide(t, s, "a")
+	star, eye := a.buttons[0], a.buttons[1]
+	u.Focus(eye)
+	items := sideItems()
+	items[3].Buttons = items[3].Buttons[:1]
+	s.SetItems(items, u)
+	if got := u.Focused(); got != star {
+		t.Fatalf("focus on %T once the eye is taken away, want the star", got)
+	}
+	run(60)
+	if got := u.Focused(); got != star {
+		t.Fatalf("focus on %T once the eye is gone, want the star", got)
+	}
+	items[3].Buttons = nil
+	s.SetItems(items, u)
+	run(60)
+	if got := u.Focused(); got != s.list {
+		t.Fatalf("focus on %T once the row has no button, want the list", got)
 	}
 }

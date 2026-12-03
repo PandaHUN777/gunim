@@ -25,14 +25,16 @@ var FoldMotion = theme.Spring("motion.fold", anim.Spring{Response: 0.3, Damping:
 //
 // Axis folds it sideways instead, so what lies after it glides along a
 // row. Comes makes it grow in as it joins the tree and shrink out as it
-// leaves, for something added and taken away rather than kept.
+// leaves, for something added and taken away rather than kept. It
+// shrinks out only when taken away itself: when something holding it
+// leaves, it stands still as that goes.
 type Fold struct {
 	anim.Group
 	// Axis is the way the fold runs: down, the zero value of a fold made
 	// by NewFold, or across with Horizontal.
 	Axis Axis
 	// Comes grows the fold in as it is inserted and shrinks it out as it
-	// is removed.
+	// is removed, but not as something holding it is.
 	Comes bool
 
 	child gunim.Node
@@ -133,6 +135,11 @@ func (f *Fold) Transition(p gunim.Presence, fr gunim.Frame) bool {
 	}
 	return !f.open.Active()
 }
+
+// LeavesAlone implements [gunim.LoneLeaver]: a fold that Comes shrinks
+// out only when it is itself taken away. With what holds it leaving, it
+// stands still, so only that squashes and fades.
+func (f *Fold) LeavesAlone() bool { return f.Comes }
 
 // Layout implements [gunim.Node]: down, as wide as the child and as tall
 // as it is open; across, as tall as the child and as wide as it is open.
