@@ -319,6 +319,11 @@ func (l *List) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 		order = l.dropOrder()
 	}
 	clear(l.slots)
+	// shift is how far the rows above have grown or shrunk since the
+	// frame before. A row moves by it at once, as part of its glide, so
+	// it stays flush under a row growing in or shrinking out above it,
+	// and only a change of order glides.
+	shift := float32(0)
 	for _, k := range order {
 		kid, ok := live[k]
 		if !ok {
@@ -347,13 +352,17 @@ func (l *List) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 			// glide from the top of the list.
 			r.y.Jump(y)
 		default:
+			anim.Shift(r.y, shift)
 			r.y.Animate(y, move)
 		}
 		r.placed = true
 		kid.Place(geom.Pt(0, r.y.Value()))
 		l.slots[k] = [2]float32{y, size.H}
 
-		y += size.H + closing(spacing, size.H, r)
+		adv := size.H + closing(spacing, size.H, r)
+		shift += adv - r.adv
+		r.adv = adv
+		y += adv
 	}
 	if y > 0 {
 		y -= spacing
@@ -563,6 +572,9 @@ type row struct {
 	// laid is set by the row's first layout, and placed once the list
 	// has put it somewhere.
 	laid, placed bool
+	// adv is how far the row and the room after it took in a [List]'s
+	// last layout.
+	adv float32
 	// run is what the item drew in the row's last paint.
 	run paint.Run
 }
