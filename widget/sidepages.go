@@ -33,6 +33,9 @@ var (
 	SideRowHeight = theme.TextRow("sidepages.row.height", 32)
 	SideRowInset  = theme.Length("sidepages.row.inset", 10)
 	SideRowGap    = theme.Length("sidepages.row.gap", 8)
+	// SideIndent is one step of a row's indent, as a person under the
+	// share they are in.
+	SideIndent = theme.Length("sidepages.indent", 20)
 	// SideHeadingRoom is the room above a group's heading.
 	SideHeadingRoom = theme.Length("sidepages.heading.room", 12)
 	// SideHeadHeight is the head row's height, SideHeadSize its title's
@@ -89,6 +92,10 @@ type SideItem struct {
 	// Buttons are icon buttons at the row's end, in order.
 	// [SidePages.OnButton] runs on a click on one, with its place.
 	Buttons []SideButton
+	// Indent sets the row in from the start by that many steps of
+	// [SideIndent], as a row under the one it belongs to. Once laid out,
+	// a row whose indent changes glides to its new place.
+	Indent int
 }
 
 // SideButton is an icon button at the end of a [SideItem].
@@ -115,8 +122,9 @@ type SideButton struct {
 // row's parts do too: an icon, a node of the app's own, a button or a
 // badge added grows and fades in, and one taken away shrinks and fades
 // out, its gap with it, as the rest glide. A row made faint fades, an
-// icon's ink changed fades to the new colour, and the foot folds open and
-// shut. Rows of a group are dragged into a new order.
+// icon's ink changed fades to the new colour, a row set in further or
+// less glides there, and the foot folds open and shut. Rows of a group
+// are dragged into a new order.
 //
 // It is for a short list, as a settings pane's: every row is laid out
 // each frame, as in a [List].
@@ -353,6 +361,9 @@ type sideRow struct {
 	// it moves.
 	faint *anim.Float
 	laid  bool
+	// indent is how many steps of [SideIndent] the row stands in, gliding
+	// to its item's Indent.
+	indent *anim.Float
 	// inked is how far the icon has faded from inkFrom to its ink, from
 	// 0 to 1, and drawn the ink it was last drawn in.
 	inked          *anim.Float
@@ -361,8 +372,8 @@ type sideRow struct {
 
 func newSideRow(s *SidePages, it SideItem) *sideRow {
 	r := &sideRow{s: s, badge: NewBadge(""), faint: anim.NewFloat(0), inked: anim.NewFloat(1),
-		folds: map[gunim.Node]*Fold{}}
-	r.Add(r.faint, r.inked)
+		indent: anim.NewFloat(0), folds: map[gunim.Node]*Fold{}}
+	r.Add(r.faint, r.inked, r.indent)
 	r.icon, r.words = &sideIcon{r: r}, &sideWords{r: r}
 	r.inner = Row()
 	r.inner.Cross, r.inner.Gap, r.inner.PartGaps = CrossCenter, SideRowGap, true
@@ -567,7 +578,8 @@ func (r *sideRow) ink(th *theme.Live, ofIcon bool) color.NRGBA {
 func (r *sideRow) Children() []gunim.Node { return []gunim.Node{r.inner} }
 
 // Layout implements [gunim.Node]: [SideRowHeight] tall, a heading with
-// [SideHeadingRoom] above it, and the head [SideHeadHeight].
+// [SideHeadingRoom] above it, and the head [SideHeadHeight]; its parts
+// set in by its indent.
 func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	th := f.Theme
 	height, top := SideRowHeight.Get(th), float32(0)
@@ -578,22 +590,26 @@ func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children
 		height = SideHeadHeight.Get(th)
 	}
 	faint := anim.OnOff(r.it.Faint && !r.it.Heading)
+	indent := float32(max(r.it.Indent, 0))
 	if r.laid {
 		r.faint.Animate(faint, Quick.Get(th))
 		r.inked.Animate(1, Quick.Get(th))
+		r.indent.Animate(indent, Quick.Get(th))
 	} else {
 		r.faint.Jump(faint)
 		r.inked.Jump(1)
+		r.indent.Jump(indent)
 	}
 	r.laid = true
 	inset := SideRowInset.Get(th)
+	in := max(r.indent.Value(), 0) * SideIndent.Get(th)
 	for k := range kids.All {
 		if k.Node() != r.inner {
 			k.Layout(gunim.Constraints{})
 			continue
 		}
-		s := k.Layout(gunim.Constraints{Max: geom.Sz(max(0, c.Max.W-2*inset), height)})
-		k.Place(geom.Pt(inset, top+(height-s.H)/2))
+		s := k.Layout(gunim.Constraints{Max: geom.Sz(max(0, c.Max.W-2*inset-in), height)})
+		k.Place(geom.Pt(inset+in, top+(height-s.H)/2))
 	}
 	return c.Constrain(geom.Sz(c.Max.W, top+height))
 }

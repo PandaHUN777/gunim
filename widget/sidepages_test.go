@@ -486,3 +486,68 @@ func TestSidePagesRest(t *testing.T) {
 		t.Fatal("still asking for frames at rest")
 	}
 }
+
+// A row with an indent stands in by that many steps of [SideIndent]
+// from the start: its icon, its words and their room. Once laid out, a
+// row whose indent changes glides to its new place on every frame, its
+// words keeping inside the row, and rests there.
+func TestSidePagesIndentGlides(t *testing.T) {
+	s, w, u, run := stageSide(t)
+	step := SideIndent.Get(u.Theme())
+	at := func(k Key) float32 {
+		box, ok := u.Bounds(rowOfSide(t, s, k).words)
+		if !ok {
+			t.Fatalf("row %q not laid out", k)
+		}
+		if row := rowBox(t, s, u, k); box.Max.X > row.Max.X+0.5 {
+			t.Fatalf("the words of %q run to %v, past the row's end %v", k, box.Max.X, row.Max.X)
+		}
+		return box.Min.X
+	}
+	items := sideItems()
+	items[4].Indent = 1
+	s2, _, u2, _ := stageSideWith(t, items)
+	left := func(k Key) float32 {
+		box, _ := u2.Bounds(rowOfSide(t, s2, k).words)
+		return box.Min.X
+	}
+	if d := left("b") - left("c"); d < step-0.5 || d > step+0.5 {
+		t.Fatalf("set before mounting, an indent of one stands in %v, want %v", d, step)
+	}
+
+	from := at("b")
+	items = sideItems()
+	items[4].Indent = 2
+	s.SetItems(items, u)
+	was := from
+	for i := range 60 {
+		run(1)
+		x := at("b")
+		// A spring may pass its mark a little as it settles, never far.
+		if x < from-0.5 || x > from+2*step+step/4 {
+			t.Fatalf("frame %d: the row is at %v, outside %v to %v", i, x, from, from+2*step)
+		}
+		if x-was > step {
+			t.Fatalf("frame %d: the row jumped to %v from %v", i, x, was)
+		}
+		was = x
+	}
+	if d := was - from; d < 2*step-0.5 || d > 2*step+0.5 {
+		t.Fatalf("the row rests %v in, want %v", d, 2*step)
+	}
+	run(60)
+	if !w.Still() {
+		t.Fatal("still asking for frames at rest")
+	}
+}
+
+// stageSideWith is stageSide with items.
+func stageSideWith(t *testing.T, items []SideItem) (*SidePages, *gunim.Window, *gunim.UI, func(int)) {
+	t.Helper()
+	s := NewSidePages(newSpot(100, 30))
+	s.SetItems(items, nil)
+	s.SetSelected("head", nil)
+	s.Show(newSpot(400, 300), "head", nil)
+	w, run := stage(t, &frame{child: s, size: geom.Sz(800, 600)})
+	return s, w, stageUI(t, w, run), run
+}
