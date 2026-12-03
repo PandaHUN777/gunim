@@ -3393,6 +3393,16 @@ func (u *UI) ScrollsAround(n Node, delta geom.Point) bool {
 	return false
 }
 
+// Holds reports whether n is in the tree, leaving or not: a node removed
+// is held until it has finished animating out. A nil UI holds nothing.
+func (u *UI) Holds(n Node) bool {
+	if u == nil {
+		return false
+	}
+	_, ok := u.index[n]
+	return ok
+}
+
 // Presence reports where n is in its lifecycle.
 func (u *UI) Presence(n Node) Presence {
 	if s, ok := u.index[n]; ok {

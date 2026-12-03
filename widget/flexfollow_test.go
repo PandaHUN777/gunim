@@ -389,3 +389,31 @@ func TestAColumnLeavingItsSqueezeFollowsAFold(t *testing.T) {
 		}
 	}
 }
+
+// With PartGaps, a sideways fold shut takes no gap, and as it opens its
+// gap opens with it, what follows staying against it on every frame.
+func TestAFoldsGapOpensWithIt(t *testing.T) {
+	in, after := newSpot(40, 20), newSpot(20, 20)
+	f := NewFold(in, false)
+	f.Axis = Horizontal
+	row := Row(newSpot(30, 20), f, after)
+	row.PartGaps = true
+	w, run := stage(t, &frame{child: row, size: geom.Sz(400, 0)})
+	gap := Gap.Default()
+	run(1)
+	mustFollow(t, "shut", 30+gap, after.at.X)
+	check := func(when string) {
+		t.Helper()
+		for i := range 90 {
+			run(1)
+			s := f.Shown()
+			mustFollow(t, fmt.Sprintf("%s, frame %d", when, i), 30+gap*s+f.box.W+gap, after.at.X)
+		}
+	}
+	do(t, w, func(u *gunim.UI) { f.SetOpen(true, u) })
+	check("opening")
+	mustFollow(t, "open", 30+gap+40+gap, after.at.X)
+	do(t, w, func(u *gunim.UI) { f.SetOpen(false, u) })
+	check("shutting")
+	mustFollow(t, "shut again", 30+gap, after.at.X)
+}

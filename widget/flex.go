@@ -78,6 +78,11 @@ type Flex struct {
 	// Gap is the space between children. It defaults to the theme's
 	// [Gap]; set it to a token of your own to change it.
 	Gap theme.Token[float32]
+	// PartGaps gives a child only partly there, a [Partial] as a [Fold] or
+	// a [Badge] growing in or shrinking out, only as much of a gap beside
+	// it as it shows: one shut or hidden takes none, and one arriving opens
+	// its gap as it grows, what follows it staying against it.
+	PartGaps bool
 
 	kids []gunim.Node
 	grow map[gunim.Node]float32
@@ -93,6 +98,8 @@ type Flex struct {
 type flexSpot struct {
 	*anim.Point
 	size, want geom.Size
+	// shown is how much of a [Partial] showed.
+	shown float32
 }
 
 // Row returns a Flex that lays kids out left to right. Kids too wide
@@ -189,10 +196,8 @@ func (f *Flex) Layout(c gunim.Constraints, fr gunim.Frame, kids gunim.Children) 
 		sizes[i] = kid.Layout(f.childConstraints(0, maxCross))
 		natural += f.main(sizes[i])
 	}
-	gaps := float32(0)
-	if n > 1 {
-		gaps = gap * float32(n-1)
-	}
+	gs := f.gaps(kids, gap, false)
+	gaps := sum32(gs)
 	used = natural + gaps
 
 	// On a bounded main axis, children that do not fit shrink in
@@ -225,13 +230,14 @@ func (f *Flex) Layout(c gunim.Constraints, fr gunim.Frame, kids gunim.Children) 
 		}
 	}
 
-	own, at := f.spread(c, sizes, gap, weight)
+	own, at := f.spread(c, sizes, gs, weight)
 	resized := !f.laid || c != f.last
 	var moved []geom.Point
 	if !resized {
-		if before := f.before(kids, fr, sizes, wants, rooms, gap, maxMain); before != nil {
+		was := f.gaps(kids, gap, true)
+		if before := f.before(kids, fr, sizes, wants, rooms, sum32(was), maxMain); before != nil {
 			// What the children's own motion moved, each place moves with it.
-			_, moved = f.spread(c, before, gap, weight)
+			_, moved = f.spread(c, before, was, weight)
 			for i := range moved {
 				moved[i] = at[i].Sub(moved[i])
 			}
@@ -242,9 +248,50 @@ func (f *Flex) Layout(c gunim.Constraints, fr gunim.Frame, kids gunim.Children) 
 	return own
 }
 
+// Partial is a child of a [Flex] only partly there, as one growing in or
+// shrinking out. Shown is how much of it there is, from 0 to 1, and the
+// gap the Flex puts beside it is as much of a gap.
+type Partial interface {
+	Shown() float32
+}
+
+// gaps returns the gap before each child, the first none. With
+// [Flex.PartGaps], it is gap times how much shows of the child and of the
+// most shown child before it, so a child shown in part has only that part
+// of its gap; as each showed when last laid out, where was is set.
+func (f *Flex) gaps(kids gunim.Children, gap float32, was bool) []float32 {
+	n := kids.Len()
+	out := make([]float32, n)
+	before := float32(0)
+	for i := range n {
+		shown := float32(1)
+		if p, ok := kids.At(i).Node().(Partial); ok && f.PartGaps {
+			shown = min(max(p.Shown(), 0), 1)
+			if sp, laid := f.at[kids.At(i).Node()]; laid && was {
+				shown = sp.shown
+			}
+		}
+		if i > 0 {
+			out[i] = gap * shown * before
+		}
+		before = max(before, shown)
+	}
+	return out
+}
+
+// sum32 adds up xs.
+func sum32(xs []float32) float32 {
+	var t float32
+	for _, x := range xs {
+		t += x
+	}
+	return t
+}
+
 // spread returns the size of the Flex, and where each child belongs, with
-// the children at sizes and the growing ones weighing weight in all.
-func (f *Flex) spread(c gunim.Constraints, sizes []geom.Size, gap, weight float32) (own geom.Size, at []geom.Point) {
+// the children at sizes, gaps before them, and the growing ones weighing
+// weight in all.
+func (f *Flex) spread(c gunim.Constraints, sizes []geom.Size, gaps []float32, weight float32) (own geom.Size, at []geom.Point) {
 	maxMain, maxCross := f.main(c.Max), f.cross(c.Max)
 	n := len(sizes)
 
@@ -255,9 +302,7 @@ func (f *Flex) spread(c gunim.Constraints, sizes []geom.Size, gap, weight float3
 		used += f.main(s)
 		crossSize = max(crossSize, f.cross(s))
 	}
-	if n > 1 {
-		used += gap * float32(n-1)
-	}
+	used += sum32(gaps)
 	if f.Cross == CrossStretch && maxCross > 0 {
 		crossSize = maxCross
 	}
@@ -270,6 +315,9 @@ func (f *Flex) spread(c gunim.Constraints, sizes []geom.Size, gap, weight float3
 	pos, between := f.justify(f.main(own)-used, n)
 	at = make([]geom.Point, n)
 	for i, s := range sizes {
+		if i > 0 {
+			pos += gaps[i] + between
+		}
 		var cross float32
 		switch f.Cross {
 		case CrossCenter:
@@ -285,16 +333,17 @@ func (f *Flex) spread(c gunim.Constraints, sizes []geom.Size, gap, weight float3
 			along = max(0, end)
 		}
 		at[i] = f.size(along, cross).Point()
-		pos += f.main(s) + gap + between
+		pos += f.main(s)
 	}
 	return own, at
 }
 
 // before returns the sizes the children would have in this frame, had none
 // of those that move their own size moved it, or nil where none did. wants
-// are the sizes they take with all the room they want, and rooms, where that
-// is more than there is, the room each was shrunk to.
-func (f *Flex) before(kids gunim.Children, fr gunim.Frame, sizes, wants []geom.Size, rooms []float32, gap, maxMain float32) []geom.Size {
+// are the sizes they take with all the room they want, rooms, where that
+// is more than there is, the room each was shrunk to, and gaps the room
+// between them all.
+func (f *Flex) before(kids gunim.Children, fr gunim.Frame, sizes, wants []geom.Size, rooms []float32, gaps, maxMain float32) []geom.Size {
 	var out []geom.Size
 	for i, s := range sizes {
 		kid := kids.At(i)
@@ -329,8 +378,8 @@ func (f *Flex) before(kids gunim.Children, fr gunim.Frame, sizes, wants []geom.S
 	if out == nil || maxMain <= 0 {
 		return out
 	}
-	if n := len(sizes); n > 1 {
-		maxMain = max(squeezed, maxMain-gap*float32(n-1))
+	if len(sizes) > 1 {
+		maxMain = max(squeezed, maxMain-gaps)
 	}
 
 	// Shrunk to fit as they would have been.
@@ -524,6 +573,9 @@ func (f *Flex) place(fr gunim.Frame, kids gunim.Children, sizes, wants []geom.Si
 			p.Animate(target, motion)
 		}
 		p.size, p.want = sizes[i], wants[i]
+		if pt, ok := node.(Partial); ok {
+			p.shown = min(max(pt.Shown(), 0), 1)
+		}
 		kid.Place(p.Value())
 	}
 	// Forget children that have left.

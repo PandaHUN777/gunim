@@ -54,9 +54,11 @@ type SideItem struct {
 	Key Key
 	// Title is what the row says, and Sub a smaller, fainter line under
 	// it, as who and where a machine is. Either, cut short, fades out
-	// where it is cut, and the row's tooltip shows both whole.
+	// where it is cut, and a tooltip shows both whole while the pointer
+	// rests on them.
 	Title, Sub string
 	// Icon stands before the title. Ink colours it; unset, it is [Ink].
+	// Once laid out, a new ink fades in from the colour before.
 	Icon *icon.Icon
 	Ink  theme.Token[color.NRGBA]
 	// Faint draws the title and the icon in [SideFaint], for a row that
@@ -109,9 +111,12 @@ type SideButton struct {
 // selection's fill to it, and its page slides in from above or below,
 // by where its row stands from the one shown before, as the old page
 // fades where it stood. A page built again for the same row fades in
-// where it stands. Rows grow in and shrink out as items come and go, badges grow
-// and fade, a row made faint fades, and the foot folds open and shut. Rows of a group are
-// dragged into a new order.
+// where it stands. Rows grow in and shrink out as items come and go. A
+// row's parts do too: an icon, a node of the app's own, a button or a
+// badge added grows and fades in, and one taken away shrinks and fades
+// out, its gap with it, as the rest glide. A row made faint fades, an
+// icon's ink changed fades to the new colour, and the foot folds open and
+// shut. Rows of a group are dragged into a new order.
 //
 // It is for a short list, as a settings pane's: every row is laid out
 // each frame, as in a [List].
@@ -323,6 +328,9 @@ func (s *SidePages) SetFootShown(on bool, u *gunim.UI) { s.fold.SetOpen(on, u) }
 // Its parts stand in one [Flex] for the row's life. As they change, the
 // row moves them in and out of it in place, so the focus ring stays on
 // a button that stays, and the parts left glide to their new places.
+// Each part but the words and the badge stands in a [Fold] across that
+// Comes, so a part added grows and fades in, and a part taken away
+// shrinks and fades out, its gap with it.
 type sideRow struct {
 	anim.Group
 	s     *SidePages
@@ -335,22 +343,29 @@ type sideRow struct {
 	// width while the row has none, so the first one grows in.
 	badge   *Badge
 	buttons []*IconButton
+	// folds hold the parts that come and go, by part, kept while one
+	// leaves so it comes back from where it was; order is the parts in
+	// the row's Flex, those leaving among them.
+	folds map[gunim.Node]*Fold
+	order []gunim.Node
 	// faint is how far the title and the icon have faded to [SideFaint],
 	// from 0 to 1, and laid says the row has been laid out, after which
 	// it moves.
 	faint *anim.Float
 	laid  bool
-	// tip shows the title and the line under it whole when either is
-	// cut short.
-	tip PartTip
+	// inked is how far the icon has faded from inkFrom to its ink, from
+	// 0 to 1, and drawn the ink it was last drawn in.
+	inked          *anim.Float
+	inkFrom, drawn color.NRGBA
 }
 
 func newSideRow(s *SidePages, it SideItem) *sideRow {
-	r := &sideRow{s: s, badge: NewBadge(""), faint: anim.NewFloat(0)}
-	r.Add(r.faint)
+	r := &sideRow{s: s, badge: NewBadge(""), faint: anim.NewFloat(0), inked: anim.NewFloat(1),
+		folds: map[gunim.Node]*Fold{}}
+	r.Add(r.faint, r.inked)
 	r.icon, r.words = &sideIcon{r: r}, &sideWords{r: r}
 	r.inner = Row()
-	r.inner.Cross, r.inner.Gap = CrossCenter, SideRowGap
+	r.inner.Cross, r.inner.Gap, r.inner.PartGaps = CrossCenter, SideRowGap, true
 	r.inner.Grow(r.words, 1)
 	r.plus = NewIconButton(icon.Plus, "")
 	r.plus.OnClick = func(u *gunim.UI) gunim.Intent {
@@ -366,23 +381,28 @@ func newSideRow(s *SidePages, it SideItem) *sideRow {
 // set shows it, moving the row's parts in and out of its Flex where they
 // changed: in the tree, through u, once the row is in it.
 func (r *sideRow) set(it SideItem, u *gunim.UI) {
+	if it.Ink.Key() != r.it.Ink.Key() && r.laid {
+		// The icon fades from the colour it shows to its new ink.
+		r.inkFrom = r.drawn
+		r.inked.Jump(0)
+	}
 	r.it = it
 	kids := []gunim.Node{}
 	if it.Heading {
 		kids = append(kids, r.words)
 		if it.Plus != "" {
 			r.plus.Tooltip = it.Plus
-			kids = append(kids, r.plus)
+			kids = append(kids, r.fold(r.plus))
 		}
 		r.place(kids, u)
 		return
 	}
 	if it.Icon != nil {
-		kids = append(kids, r.icon)
+		kids = append(kids, r.fold(r.icon))
 	}
 	kids = append(kids, r.words)
 	if it.Trail != nil {
-		kids = append(kids, it.Trail)
+		kids = append(kids, r.fold(it.Trail))
 	}
 	r.badge.SetHidden(it.Badge == "", u)
 	if it.Badge != "" {
@@ -405,42 +425,107 @@ func (r *sideRow) set(it SideItem, u *gunim.UI) {
 		b := r.buttons[i]
 		b.Icon, b.Tooltip, b.Disabled, b.Why = sb.Icon, sb.Tooltip, sb.Disabled, sb.Why
 		b.Ink = sb.Ink
-		kids = append(kids, b)
+		kids = append(kids, r.fold(b))
 	}
 	r.place(kids, u)
 }
 
+// fold is the [Fold] part stands in: there at once while the row has not
+// been laid out, and growing in once it has.
+func (r *sideRow) fold(part gunim.Node) *Fold {
+	f, ok := r.folds[part]
+	if !ok {
+		f = NewFold(part, !r.laid)
+		f.Axis, f.Comes = Horizontal, true
+		r.folds[part] = f
+	}
+	return f
+}
+
 // place makes kids the parts of the row's Flex, in order. Once in the
 // tree, a part that stays is moved, never taken out, so it keeps the
-// keyboard; a part gone leaves after the new ones are in.
+// keyboard; a part gone leaves where it stood, shrinking out, after the
+// new ones are in.
 func (r *sideRow) place(kids []gunim.Node, u *gunim.UI) {
-	was := r.inner.kids
-	if slices.Equal(was, kids) {
+	if u == nil || !u.Holds(r.inner) {
+		// Not shown yet: nobody saw the parts gone, so they go at once.
+		for part, f := range r.folds {
+			if !slices.Contains(kids, gunim.Node(f)) {
+				delete(r.folds, part)
+			}
+		}
+		r.order, r.inner.kids = kids, kids
 		return
 	}
-	r.inner.kids = kids
-	if u == nil {
+	// The parts the Flex holds, those leaving among them.
+	held := slices.DeleteFunc(slices.Clone(r.order), func(n gunim.Node) bool { return !u.Holds(n) })
+	for part, f := range r.folds {
+		if !u.Holds(f) && !slices.Contains(kids, gunim.Node(f)) {
+			delete(r.folds, part)
+		}
+	}
+	order := mergeNodes(held, kids)
+	if slices.Equal(order, held) && slices.Equal(kids, r.inner.kids) {
 		return
 	}
-	for i, k := range kids {
-		u.InsertAt(r.inner, i, k)
+	r.order, r.inner.kids = order, kids
+	for i, k := range order {
+		if slices.Contains(kids, k) {
+			u.InsertAt(r.inner, i, k)
+		}
 	}
-	for _, k := range was {
+	for _, k := range order {
 		if !slices.Contains(kids, k) {
 			u.Remove(k)
 		}
 	}
 }
 
+// mergeNodes returns next with the nodes of prev that are not in it kept
+// in the places they held among the rest, as [mergeOrder] does for keys.
+func mergeNodes(prev, next []gunim.Node) []gunim.Node {
+	out := make([]gunim.Node, 0, len(prev)+len(next))
+	i := 0
+	for _, n := range prev {
+		if !slices.Contains(next, n) {
+			out = append(out, n)
+			continue
+		}
+		for i < len(next) {
+			m := next[i]
+			i++
+			if !slices.Contains(out, m) {
+				out = append(out, m)
+			}
+			if m == n {
+				break
+			}
+		}
+	}
+	for ; i < len(next); i++ {
+		if !slices.Contains(out, next[i]) {
+			out = append(out, next[i])
+		}
+	}
+	return out
+}
+
 // ink is the colour of the row's title, or of its icon when ofIcon is
-// set, faded toward [SideFaint] as far as the row is faint.
+// set, faded toward [SideFaint] as far as the row is faint. An icon's ink
+// changed fades in from the colour it had.
 func (r *sideRow) ink(th *theme.Live, ofIcon bool) color.NRGBA {
 	c := Ink.Get(th)
 	switch {
 	case r.it.Heading:
 		return SideFaint.Get(th)
-	case ofIcon && r.it.Ink.Key() != "":
-		c = r.it.Ink.Get(th)
+	case ofIcon:
+		if r.it.Ink.Key() != "" {
+			c = r.it.Ink.Get(th)
+		}
+		if t := min(max(r.inked.Value(), 0), 1); t < 1 {
+			c = anim.MixColor(r.inkFrom, c, t)
+		}
+		r.drawn = c
 	}
 	return anim.MixColor(c, SideFaint.Get(th), min(max(r.faint.Value(), 0), 1))
 }
@@ -462,8 +547,10 @@ func (r *sideRow) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children
 	faint := anim.OnOff(r.it.Faint && !r.it.Heading)
 	if r.laid {
 		r.faint.Animate(faint, Quick.Get(th))
+		r.inked.Animate(1, Quick.Get(th))
 	} else {
 		r.faint.Jump(faint)
+		r.inked.Jump(1)
 	}
 	r.laid = true
 	inset := SideRowInset.Get(th)
@@ -486,19 +573,6 @@ func (r *sideRow) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim
 			k.Paint(p)
 		}
 	}
-}
-
-// Handle implements [gunim.Handler]: a row whose words are cut short
-// shows them whole in a tooltip as the pointer rests on it. It takes no
-// event, so the list picks and drags the row.
-func (r *sideRow) Handle(e input.Event, u *gunim.UI) bool {
-	switch e.(type) {
-	case input.PointerEnter, input.PointerMove:
-		r.tip.Handle(e, u, r, r.tipText(u))
-	case input.PointerLeave, input.PointerDown, input.Scroll:
-		r.tip.Handle(e, u, r, "")
-	}
-	return false
 }
 
 // tipText is the row's title, and the line under it, when either is
@@ -535,6 +609,23 @@ func (r *sideRow) Access() access.Info {
 type sideWords struct {
 	r                *sideRow
 	titleRun, subRun shapedText
+	// tip shows the title and the line under it whole when either is
+	// cut short, while the pointer rests on them.
+	tip PartTip
+}
+
+// Handle implements [gunim.Handler]: words cut short show whole in a
+// tooltip as the pointer rests on them, and it goes as the pointer
+// leaves them, onto one of the row's buttons too. It takes no event, so
+// the list picks and drags the row.
+func (w *sideWords) Handle(e input.Event, u *gunim.UI) bool {
+	switch e.(type) {
+	case input.PointerEnter, input.PointerMove:
+		w.tip.Handle(e, u, w, w.r.tipText(u))
+	case input.PointerLeave, input.PointerDown, input.Scroll:
+		w.tip.Handle(e, u, w, "")
+	}
+	return false
 }
 
 // two reports whether the words take two lines.
