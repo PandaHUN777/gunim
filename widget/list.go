@@ -324,6 +324,9 @@ func (l *List) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 	// it stays flush under a row growing in or shrinking out above it,
 	// and only a change of order glides.
 	shift := float32(0)
+	// selShift and markShift are the shift at the selected row and at the
+	// cursor's, which their fill and mark move by with it.
+	selShift, markShift := float32(0), float32(0)
 	for _, k := range order {
 		kid, ok := live[k]
 		if !ok {
@@ -355,6 +358,12 @@ func (l *List) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 			anim.Shift(r.y, shift)
 			r.y.Animate(y, move)
 		}
+		if k == l.selected {
+			selShift = shift
+		}
+		if k == l.cursor {
+			markShift = shift
+		}
 		r.placed = true
 		kid.Place(geom.Pt(0, r.y.Value()))
 		l.slots[k] = [2]float32{y, size.H}
@@ -376,6 +385,9 @@ func (l *List) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 		if l.selShown.Value() < 0.01 {
 			l.sel.Jump(to)
 		} else {
+			// The fill moves with its row as rows above it grow or
+			// shrink, and glides only as the selection moves.
+			anim.Shift(l.sel, geom.Rect{Min: geom.Pt(0, selShift), Max: geom.Pt(0, selShift)})
 			l.sel.Animate(to, move)
 		}
 		l.selShown.Animate(1, move)
@@ -387,6 +399,7 @@ func (l *List) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) g
 		if l.cursorShown() < 0.01 {
 			l.mark.Jump(to)
 		} else {
+			anim.Shift(l.mark, geom.Rect{Min: geom.Pt(0, markShift), Max: geom.Pt(0, markShift)})
 			l.mark.Animate(to, move)
 		}
 	}
@@ -436,6 +449,22 @@ func (l *List) SetSelected(k Key, u *gunim.UI) {
 		return
 	}
 	l.selected = k
+	u.Invalidate()
+}
+
+// SetCursor puts the cursor on row k, as the keys would, and brings the
+// row into view, and sends no intent. Once laid out, its mark glides
+// there while it shows; before, it is there at once. A key not in the
+// list, or a row leaving, leaves the cursor where it is. u may be nil.
+func (l *List) SetCursor(k Key, u *gunim.UI) {
+	r, ok := l.rows[k]
+	if !ok || r.presence == gunim.Exiting || l.cursor == k {
+		return
+	}
+	l.cursor = k
+	if u != nil && l.laidOut {
+		u.Reveal(r)
+	}
 	u.Invalidate()
 }
 

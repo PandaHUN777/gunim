@@ -26,7 +26,8 @@ var (
 // control at the end of the row, as a field or a switch. Where the row
 // would leave the lead narrower than Room, it stands above its control
 // instead, the control at the start under it, so a name never breaks a
-// letter to a line. Once laid out, it glides from the one layout to the
+// letter to a line. With Whole, it stands above as soon as it would not
+// fit beside on one line. Once laid out, it glides from the one layout to the
 // other on [Quick] as its width crosses that mark, and what is under it
 // in a [Flex] moves with it. It takes no keys of its own.
 type Labelled struct {
@@ -36,6 +37,10 @@ type Labelled struct {
 	// and Under the room between them with the lead above; unset, they
 	// are [LabelledGap] and [LabelledUnder].
 	Room, Gap, Under theme.Token[float32]
+	// Whole keeps the lead on one line: it stands above the control as
+	// soon as its own width does not fit beside it, as a code or a word
+	// that must not wrap, Room or not.
+	Whole bool
 
 	lead, control gunim.Node
 	// stacked is how far the lead has gone to standing above the control,
@@ -105,7 +110,12 @@ func (l *Labelled) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childre
 		w = lead.Layout(gunim.Constraints{}).W + gap + cs.W
 	}
 	room := w - gap - cs.W
-	stack := room < tok(l.Room, LabelledRoom, th)
+	need := tok(l.Room, LabelledRoom, th)
+	if l.Whole {
+		// The lead's own width, unbounded, is the least it takes.
+		need = lead.Layout(gunim.Constraints{}).W
+	}
+	stack := room < need
 	if l.laid {
 		l.stacked.Animate(anim.OnOff(stack), Quick.Get(th))
 	} else {

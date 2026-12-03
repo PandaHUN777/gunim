@@ -146,7 +146,8 @@ type SideButton struct {
 // cursor, Enter and Space pick the cursor's row, and Alt+Up and Alt+Down
 // move a row of a group a place. Tab reaches each row's buttons. While
 // a page is open over the list, Escape, Alt+Left and Back go back to
-// the list.
+// the list, the keyboard on the row whose page it was. Narrow, Tab and a
+// screen reader reach only the half in sight.
 type SidePages struct {
 	anim.Group
 	// Label names the list for a screen reader.
@@ -189,6 +190,9 @@ type SidePages struct {
 	narrow, opened *anim.Float
 	open, isNarrow bool
 	laid           bool
+	// listBox and pageBox are where the last layout put the list and the
+	// page, shown or not.
+	listBox, pageBox geom.Rect
 }
 
 // NewSidePages returns side pages with foot under the list, folded shut,
@@ -200,7 +204,6 @@ func NewSidePages(foot gunim.Node) *SidePages {
 	s.back = NewIconButton(icon.ArrowLeft, "Back")
 	s.back.OnClick = func(u *gunim.UI) gunim.Intent {
 		s.SetPageOpen(false, u)
-		u.Focus(s.list)
 		return nil
 	}
 	s.heading = NewLabel("")
@@ -312,6 +315,7 @@ func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childr
 		case s.side:
 			k.Layout(gunim.Constraints{Min: geom.Sz(listW, h), Max: geom.Sz(listW, h)})
 			k.Place(geom.Pt(listX, 0))
+			s.listBox = geom.Rect{Min: geom.Pt(listX, 0), Max: geom.Pt(listX, 0).Add(k.Size().Point())}
 		case s.line:
 			k.Layout(gunim.Constraints{Min: geom.Sz(line, h), Max: geom.Sz(line, h)})
 			k.Place(geom.Pt(listX+listW+gap, 0))
@@ -321,6 +325,7 @@ func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childr
 		case s.right:
 			k.Layout(gunim.Constraints{Min: geom.Sz(pageW, h-topH), Max: geom.Sz(pageW, h-topH)})
 			k.Place(geom.Pt(pageX, topH))
+			s.pageBox = geom.Rect{Min: geom.Pt(pageX, topH), Max: geom.Pt(pageX, topH).Add(k.Size().Point())}
 		default:
 			k.Layout(gunim.Constraints{})
 		}
@@ -333,14 +338,28 @@ func lerp(a, b, t float32) float32 { return a + (b-a)*t }
 
 // Paint implements [gunim.Node]: wide, the list, the line and the page;
 // narrow, or on the way, the same held inside the box, the line and the
-// back bar faded as far as the layout is from theirs.
+// back bar faded as far as the layout is from theirs. Narrow and at
+// rest, the half slid out of sight is left unpainted, so Tab and a
+// screen reader reach only what shows: the list once the page has slid
+// in over it, and the page and its bar once they have slid off.
 func (s *SidePages) Paint(p *paint.Painter, _ gunim.Frame, box geom.Size, kids gunim.Children) {
 	n := clamp01(s.narrow.Value())
 	if n > 0.001 {
 		defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: 1, Clip: true})()
 	}
+	o := s.opened.Value()
+	listGone := n > 0.999 && o > 0.999
+	pageGone := n > 0.999 && o < 0.001
 	for k := range kids.All {
 		switch k.Node() {
+		case s.side:
+			if !listGone {
+				k.Paint(p)
+			}
+		case s.right:
+			if !pageGone {
+				k.Paint(p)
+			}
 		case s.line:
 			if n < 0.999 {
 				func() {
@@ -349,7 +368,7 @@ func (s *SidePages) Paint(p *paint.Painter, _ gunim.Frame, box geom.Size, kids g
 				}()
 			}
 		case s.top:
-			if n > 0.001 {
+			if n > 0.001 && !pageGone {
 				func() {
 					defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: n})()
 					k.Paint(p)
@@ -374,13 +393,29 @@ func (s *SidePages) PageOpen() bool { return s.open }
 // Escape, Alt+Left and Back close it. Narrow and once laid out, the page
 // slides in from the right as the list slides off to the left, or back;
 // before, it is there at once. Wide, both show and nothing moves, and
-// the page shows over the list as the side pages go narrow. u may be nil.
+// the page shows over the list as the side pages go narrow. Narrow, with
+// the keyboard in the side pages or nowhere, opening takes it to the back
+// button, and closing to the list, its cursor on the row whose page it
+// was; the keyboard elsewhere stays where it is. u may be nil.
 func (s *SidePages) SetPageOpen(on bool, u *gunim.UI) {
 	if s.open == on {
 		return
 	}
 	s.open = on
 	u.Invalidate()
+	if u == nil || !s.laid || !s.isNarrow || u.Focused() != nil && !u.HasFocus(s) {
+		return
+	}
+	if on {
+		u.Focus(s.back)
+		return
+	}
+	at := s.shownAt
+	if s.index(at) < 0 {
+		at = s.Selected()
+	}
+	s.list.SetCursor(at, u)
+	u.Focus(s.list)
 }
 
 // TakesBack implements [gunim.BackTaker]: while a page is open over the
@@ -411,7 +446,6 @@ func (s *SidePages) Handle(e input.Event, u *gunim.UI) bool {
 		return false
 	}
 	s.SetPageOpen(false, u)
-	u.Focus(s.list)
 	return true
 }
 
@@ -467,9 +501,13 @@ func (s *SidePages) Page() gunim.Node {
 // intent. Once laid out, it slides in from below when at stands under
 // the row of the page shown before, from above when over it, and fades
 // in where it stands for the same row, or a row not in the list, as the
-// page before fades out. Before, it is there at once. A page that should
-// scroll comes in a [Scroll]. u may be nil.
+// page before fades out. Before, it is there at once. Narrow, with the
+// page open, the keyboard on the page before goes to the back button. A
+// page that should scroll comes in a [Scroll]. u may be nil.
 func (s *SidePages) Show(page gunim.Node, at Key, u *gunim.UI) {
+	if u != nil && s.laid && s.isNarrow && s.open && page != s.pages.Page() && u.HasFocus(s.right) {
+		defer u.Focus(s.back)
+	}
 	from := geom.Point{}
 	was, now := s.index(s.shownAt), s.index(at)
 	if at != s.shownAt && was >= 0 && now >= 0 {

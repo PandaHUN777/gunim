@@ -66,6 +66,11 @@ func TestEverySetterTakesANilUI(t *testing.T) {
 		"Split.SetShare":         func() { NewSplit(newSpot(1, 1), newSpot(1, 1)).SetShare(0.3, u) },
 		"VirtualList.SetKeys":    func() { NewVirtualList(func(Key) gunim.Node { return newSpot(1, 1) }).SetKeys([]Key{"a"}, u) },
 		"List.SetSelected":       func() { NewList().SetSelected("a", u) },
+		"List.SetCursor": func() {
+			l := NewList()
+			Sync(l, u, []string{"a", "b"}, func(s string) Key { return Key(s) }, func(string) *spot { return newSpot(1, 1) }, nil)
+			l.SetCursor("b", u)
+		},
 		"List Sync": func() {
 			Sync(NewList(), u, []string{"a", "b"}, func(s string) Key { return Key(s) }, func(string) *spot { return newSpot(1, 1) }, nil)
 		},

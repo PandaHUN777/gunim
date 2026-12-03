@@ -71,3 +71,58 @@ func TestLabelledStacksWhenNarrow(t *testing.T) {
 		t.Fatal("still asking for frames at rest")
 	}
 }
+
+// With Whole set, a lead stands above its control as soon as it would
+// not fit beside it on one line, whatever Room says, gliding there on
+// every frame, and is never set narrower than its own width.
+func TestLabelledWholeStacksBeforeTheLeadWraps(t *testing.T) {
+	name := NewLabel("Made when remote access is turned on")
+	buttons := newSpot(240, 28)
+	l := NewLabelled(name, buttons)
+	l.Whole = true
+	fr := &frame{child: l, size: geom.Sz(900, 300)}
+	w, run := stage(t, fr)
+	u := stageUI(t, w, run)
+	th := u.Theme()
+	// The lead's own width, as a row sets it.
+	alone := NewLabel(name.Text)
+	w2, run2 := stage(t, &frame{child: Row(alone), size: geom.Sz(900, 300)})
+	box, _ := stageUI(t, w2, run2).Bounds(alone)
+	own := box.Size().W
+	if l.Stacked() {
+		t.Fatal("stacked at 900")
+	}
+	gap := LabelledGap.Get(th)
+	run(30)
+	lead, _ := u.Bounds(name)
+	if lead.Size().W < own {
+		t.Fatalf("at 900 the lead is %v wide, narrower than its own %v", lead.Size().W, own)
+	}
+	// Just too narrow for the lead whole, though far wider than Room.
+	tight := own + gap + 240 - 20
+	if tight-gap-240 < LabelledRoom.Get(th) {
+		t.Fatalf("the lead %v is too short for this test", own)
+	}
+	fr.size = geom.Sz(tight, 300)
+	u.Invalidate()
+	for i := range 60 {
+		run(1)
+		lead, _ = u.Bounds(name)
+		if l.Stacked() && lead.Size().W < own-0.01 {
+			t.Fatalf("frame %d: the lead set %v wide, narrower than its own %v", i, lead.Size().W, own)
+		}
+	}
+	if !l.Stacked() {
+		t.Fatalf("at %v, the lead %v wide beside a 240 control is not stacked", tight, own)
+	}
+	ctl, _ := u.Bounds(buttons)
+	if ctl.Min.X != 0 || ctl.Min.Y < lead.Max.Y {
+		t.Fatalf("stacked, the lead %v and the control %v, want the control under it", lead, ctl)
+	}
+	fr.size = geom.Sz(own+gap+240+20, 300)
+	u.Invalidate()
+	run(60)
+	if l.Stacked() {
+		t.Fatal("room enough again, and still stacked")
+	}
+}

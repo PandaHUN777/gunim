@@ -161,12 +161,12 @@ func (a *Animated[T]) Jump(v T) {
 	a.motion = nil
 }
 
-// Shift moves a number, a point or a size by d, along with where its
-// animation started and where it is heading, so a motion in flight
-// carries on unchanged from its new place. It is for a value measured
-// from a point that moved, such as a row's place in a list whose scroll
-// offset jumped.
-func Shift[T float32 | geom.Point | geom.Size](a *Animated[T], d T) {
+// Shift moves a number, a point, a size or a rectangle by d, along with
+// where its animation started and where it is heading, so a motion in
+// flight carries on unchanged from its new place. It is for a value
+// measured from a point that moved, such as a row's place in a list
+// whose scroll offset jumped. A rectangle moves each corner by d's.
+func Shift[T float32 | geom.Point | geom.Size | geom.Rect](a *Animated[T], d T) {
 	by := a.codec.Encode(d)
 	for i := range a.codec.N {
 		s := &a.state[i]

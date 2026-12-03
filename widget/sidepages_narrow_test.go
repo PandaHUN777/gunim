@@ -20,15 +20,15 @@ func stageSideAt(t *testing.T, w float32) (*SidePages, *frame, *gunim.Window, *g
 	return s, fr, win, stageUI(t, win, run), run
 }
 
-// sideBoxes are where the list and the page stand.
-func sideBoxes(t *testing.T, s *SidePages, u *gunim.UI) (list, page geom.Rect) {
+// sideBoxes are where the list and the page stand, in the side pages,
+// which stand at the window's corner. The half slid out of sight is laid
+// out but not drawn, so a drawn box would leave it out.
+func sideBoxes(t *testing.T, s *SidePages, _ *gunim.UI) (list, page geom.Rect) {
 	t.Helper()
-	list, ok := u.Bounds(s.side)
-	page, ok2 := u.Bounds(s.right)
-	if !ok || !ok2 {
-		t.Fatal("the list or the page not laid out")
+	if !s.laid {
+		t.Fatal("the side pages not laid out")
 	}
-	return list, page
+	return s.listBox, s.pageBox
 }
 
 // watchSlide runs frames and checks, on every one, that the page and the
