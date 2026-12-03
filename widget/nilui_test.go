@@ -72,6 +72,7 @@ func TestEverySetterTakesANilUI(t *testing.T) {
 		"SidePages.SetItems":      func() { NewSidePages(nil).SetItems([]SideItem{{Key: "a", Title: "A", Badge: "1"}}, u) },
 		"SidePages.SetSelected":   func() { NewSidePages(nil).SetSelected("a", u) },
 		"SidePages.SetFootShown":  func() { NewSidePages(newSpot(1, 1)).SetFootShown(true, u) },
+		"SidePages.SetPageOpen":   func() { NewSidePages(nil).SetPageOpen(true, u) },
 		"SidePages.Show":          func() { NewSidePages(nil).Show(newSpot(1, 1), "a", u) },
 		"Badge.SetHidden":         func() { NewBadge("b").SetHidden(true, u) },
 		"CellGrid.FadeColors":     func() { NewCellGrid().FadeColors(u) },

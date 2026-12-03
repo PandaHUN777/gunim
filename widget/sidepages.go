@@ -47,6 +47,12 @@ var (
 	SideSubSize = theme.FontSize("sidepages.sub.size", 12)
 	// SideFaint inks a heading, the line under a title, and a faint row.
 	SideFaint = theme.Foreground("sidepages.faint", color.NRGBA{R: 0x8a, G: 0x93, B: 0xa6, A: 0xff})
+	// SideNarrowBelow is the width under which side pages are narrow:
+	// the list takes the whole width, and a page picked slides in over
+	// it, under a bar with a back button. SideBackPad is the room round
+	// that bar.
+	SideNarrowBelow = theme.Length("sidepages.narrow.below", 640)
+	SideBackPad     = theme.Insets("sidepages.back.pad", geom.Insets{Left: 8, Right: 16, Top: 8, Bottom: 0})
 )
 
 // SideItem is one row of a [SidePages] list: a group's heading, the head
@@ -126,13 +132,23 @@ type SideButton struct {
 // less glides there, and the foot folds open and shut. Rows of a group
 // are dragged into a new order.
 //
+// Narrower than [SideNarrowBelow], the list takes the whole width, and
+// the page picked slides in from the right over it, the list sliding
+// off to the left, under a bar with a back button and the row's title.
+// Back slides the page off again. Crossing that width either way, the
+// list and the page glide between the two layouts, a page shown staying
+// in sight. Laid out narrow at first, it shows the list.
+//
 // It is for a short list, as a settings pane's: every row is laid out
 // each frame, as in a [List].
 //
 // Keys: the list takes the keyboard. Up, Down, Home and End move its
 // cursor, Enter and Space pick the cursor's row, and Alt+Up and Alt+Down
-// move a row of a group a place. Tab reaches each row's buttons.
+// move a row of a group a place. Tab reaches each row's buttons. While
+// a page is open over the list, Escape, Alt+Left and Back go back to
+// the list.
 type SidePages struct {
+	anim.Group
 	// Label names the list for a screen reader.
 	Label string
 
@@ -159,12 +175,40 @@ type SidePages struct {
 	line  *sideLine
 	// shownAt is the row the page shown was asked for at.
 	shownAt Key
+
+	// top is the bar over the page while narrow: back and the title of
+	// the row picked.
+	top     *Pad
+	back    *IconButton
+	heading *Label
+	// narrow is how far the layout has gone to narrow, from 0 to 1, and
+	// opened how far the page has slid in over the list while narrow.
+	// open says the page is open, or opening, over the list; isNarrow
+	// says the last layout was narrower than [SideNarrowBelow], and laid
+	// that there has been one.
+	narrow, opened *anim.Float
+	open, isNarrow bool
+	laid           bool
 }
 
 // NewSidePages returns side pages with foot under the list, folded shut,
 // and no rows. foot may be nil.
 func NewSidePages(foot gunim.Node) *SidePages {
-	s := &SidePages{list: NewList(), pages: NewPages(&sideBlank{}), line: &sideLine{}}
+	s := &SidePages{list: NewList(), pages: NewPages(&sideBlank{}), line: &sideLine{},
+		narrow: anim.NewFloat(0), opened: anim.NewFloat(0)}
+	s.Add(s.narrow, s.opened)
+	s.back = NewIconButton(icon.ArrowLeft, "Back")
+	s.back.OnClick = func(u *gunim.UI) gunim.Intent {
+		s.SetPageOpen(false, u)
+		u.Focus(s.list)
+		return nil
+	}
+	s.heading = NewLabel("")
+	s.heading.Face, s.heading.MaxLines, s.heading.Fades = BoldFont, 1, true
+	bar := Row(s.back, s.heading).Grow(s.heading, 1)
+	bar.Cross = CrossCenter
+	s.top = NewPad(bar)
+	s.top.Padding = SideBackPad
 	s.list.ClickOnce = true
 	s.list.ReorderGroup = func(k Key) string {
 		if s.OnReorder == nil {
@@ -187,6 +231,12 @@ func NewSidePages(foot gunim.Node) *SidePages {
 			return nil
 		}
 		s.SetSelected(k, u)
+		if s.isNarrow {
+			// Narrow, the page comes in over the list, and the keyboard
+			// goes to its back button.
+			s.SetPageOpen(true, u)
+			u.Focus(s.back)
+		}
 		if s.OnSelect == nil {
 			return nil
 		}
@@ -208,30 +258,69 @@ func NewSidePages(foot gunim.Node) *SidePages {
 }
 
 // Children implements [gunim.Composite].
-func (s *SidePages) Children() []gunim.Node { return []gunim.Node{s.side, s.line, s.right} }
+func (s *SidePages) Children() []gunim.Node { return []gunim.Node{s.side, s.line, s.top, s.right} }
 
-// Layout implements [gunim.Node]: all the room it is given, the list
-// [SideWidth] wide down the left, the line between gaps, and the page
-// in the rest.
+// Layout implements [gunim.Node]: all the room it is given. Wide, the
+// list is [SideWidth] wide down the left, the line between gaps, and the
+// page in the rest. Narrow, the list takes the whole width, and the page
+// under its bar stands to its right, out of sight, or over it as far as
+// it has slid in. Between the two, everything glides.
 func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	th := f.Theme
-	w := min(SideWidth.Get(th), c.Max.W)
+	full, h := c.Max.W, c.Max.H
+	was := s.isNarrow
+	s.isNarrow = full < SideNarrowBelow.Get(th)
+	if s.laid && s.isNarrow && !was && s.Page() != nil {
+		// Going narrow with a page shown, the page stays in sight, over
+		// the list.
+		s.open = true
+	}
+	if s.laid {
+		s.narrow.Animate(anim.OnOff(s.isNarrow), Quick.Get(th))
+		if s.narrow.Value() < 0.001 && !s.isNarrow || !was && s.isNarrow {
+			// Wide, how far the page is open over the list shows nowhere;
+			// going narrow, the page glides straight to where it goes.
+			s.opened.Jump(anim.OnOff(s.open))
+		}
+		s.opened.Animate(anim.OnOff(s.open), Quick.Get(th))
+	} else {
+		s.narrow.Jump(anim.OnOff(s.isNarrow))
+		s.opened.Jump(anim.OnOff(s.open))
+	}
+	s.laid = true
+	n, o := clamp01(s.narrow.Value()), s.opened.Value()
+	if it, ok := s.Item(s.shownAt); ok {
+		s.heading.Text = it.Title
+	}
+
+	w := min(SideWidth.Get(th), full)
 	gap := Gap.Get(th)
 	line := SideDivider.Get(th)
-	h := c.Max.H
+	// Wide, then narrow, and the glide between.
+	wideX := w + 2*gap + line
+	listX, listW := lerp(0, -full*o, n), lerp(w, full, n)
+	pageX, pageW := lerp(wideX, full*(1-o), n), lerp(max(full-wideX, 0), full, n)
+	topH := float32(0)
+	for k := range kids.All {
+		if k.Node() == s.top {
+			// The bar's room opens with the narrow layout.
+			topH = k.Layout(gunim.Constraints{Max: geom.Sz(full, h)}).H * n
+		}
+	}
 	for k := range kids.All {
 		switch k.Node() {
 		case s.side:
-			k.Layout(gunim.Constraints{Min: geom.Sz(w, h), Max: geom.Sz(w, h)})
-			k.Place(geom.Point{})
+			k.Layout(gunim.Constraints{Min: geom.Sz(listW, h), Max: geom.Sz(listW, h)})
+			k.Place(geom.Pt(listX, 0))
 		case s.line:
 			k.Layout(gunim.Constraints{Min: geom.Sz(line, h), Max: geom.Sz(line, h)})
-			k.Place(geom.Pt(w+gap, 0))
+			k.Place(geom.Pt(listX+listW+gap, 0))
+		case s.top:
+			k.Layout(gunim.Constraints{Min: geom.Sz(pageW, 0), Max: geom.Sz(pageW, h)})
+			k.Place(geom.Pt(pageX, topH-k.Size().H))
 		case s.right:
-			x := w + 2*gap + line
-			rest := max(c.Max.W-x, 0)
-			k.Layout(gunim.Constraints{Min: geom.Sz(rest, h), Max: geom.Sz(rest, h)})
-			k.Place(geom.Pt(x, 0))
+			k.Layout(gunim.Constraints{Min: geom.Sz(pageW, h-topH), Max: geom.Sz(pageW, h-topH)})
+			k.Place(geom.Pt(pageX, topH))
 		default:
 			k.Layout(gunim.Constraints{})
 		}
@@ -239,11 +328,91 @@ func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childr
 	return c.Max
 }
 
-// Paint implements [gunim.Node].
-func (s *SidePages) Paint(p *paint.Painter, _ gunim.Frame, _ geom.Size, kids gunim.Children) {
-	for k := range kids.All {
-		k.Paint(p)
+// lerp is a to b, t of the way.
+func lerp(a, b, t float32) float32 { return a + (b-a)*t }
+
+// Paint implements [gunim.Node]: wide, the list, the line and the page;
+// narrow, or on the way, the same held inside the box, the line and the
+// back bar faded as far as the layout is from theirs.
+func (s *SidePages) Paint(p *paint.Painter, _ gunim.Frame, box geom.Size, kids gunim.Children) {
+	n := clamp01(s.narrow.Value())
+	if n > 0.001 {
+		defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: 1, Clip: true})()
 	}
+	for k := range kids.All {
+		switch k.Node() {
+		case s.line:
+			if n < 0.999 {
+				func() {
+					defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: 1 - n})()
+					k.Paint(p)
+				}()
+			}
+		case s.top:
+			if n > 0.001 {
+				func() {
+					defer p.Layer(paint.LayerOpts{Bounds: geom.Rect{Max: box.Point()}, Opacity: n})()
+					k.Paint(p)
+				}()
+			}
+		default:
+			k.Paint(p)
+		}
+	}
+}
+
+// Narrow reports whether the side pages were last laid out narrow: the
+// list the whole width, and a page over it.
+func (s *SidePages) Narrow() bool { return s.isNarrow }
+
+// PageOpen reports whether the page is open over the list, or opening,
+// as it is while narrow once a row is picked.
+func (s *SidePages) PageOpen() bool { return s.open }
+
+// SetPageOpen opens the page over the list, or closes it back to the
+// list, and sends no intent. Picking a row opens it; the back button,
+// Escape, Alt+Left and Back close it. Narrow and once laid out, the page
+// slides in from the right as the list slides off to the left, or back;
+// before, it is there at once. Wide, both show and nothing moves, and
+// the page shows over the list as the side pages go narrow. u may be nil.
+func (s *SidePages) SetPageOpen(on bool, u *gunim.UI) {
+	if s.open == on {
+		return
+	}
+	s.open = on
+	u.Invalidate()
+}
+
+// TakesBack implements [gunim.BackTaker]: while a page is open over the
+// list.
+func (s *SidePages) TakesBack() bool { return s.isNarrow && s.open }
+
+// TakesEscape implements [gunim.EscapeTaker]: while a page is open over
+// the list.
+func (s *SidePages) TakesEscape(*gunim.UI) bool { return s.TakesBack() }
+
+// Handle implements [gunim.Handler]: Escape, Alt+Left and Back close a
+// page open over the list, and give the keyboard to the list.
+func (s *SidePages) Handle(e input.Event, u *gunim.UI) bool {
+	if !s.TakesBack() {
+		return false
+	}
+	switch e := e.(type) {
+	case input.KeyPress:
+		back := e.Key == input.KeyLeft && e.Mods == input.ModAlt || e.Key == input.KeyEscape && e.Mods == 0
+		if !back {
+			return false
+		}
+	case input.HistoryStep:
+		if e.Forward {
+			return false
+		}
+	default:
+		return false
+	}
+	s.SetPageOpen(false, u)
+	u.Focus(s.list)
+	return true
 }
 
 // Access implements [gunim.Accessible]: a group named by Label.
