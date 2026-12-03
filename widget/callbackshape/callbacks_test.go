@@ -81,6 +81,7 @@ var structs = []any{
 	(*widget.CurveGuide)(nil),
 	(*widget.DataGrid)(nil),
 	(*widget.Dialog)(nil),
+	(*widget.Divider)(nil),
 	(*widget.DragGhost)(nil),
 	(*widget.Draggable)(nil),
 	(*widget.Desk)(nil),

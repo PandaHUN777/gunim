@@ -667,6 +667,10 @@ func TestEveryKindOfRowBuilds(t *testing.T) {
 	for _, k := range []string{"card.padding", "text.font", "text.font.mono", "button.fill", "ink", "motion.bounce", "text.size"} {
 		e.Search(k, u)
 		run(10)
+		// The search finds more than k, and the list builds only the
+		// groups in view: k's is brought in.
+		e.all.list.ScrollToKey(e.all.groupKeyOf(t, k), u)
+		run(10)
 		r := e.all.rowOf(t, k)
 		got[k] = r
 		var want string
@@ -708,6 +712,19 @@ func (a *allValues) rowOf(t *testing.T, key string) *row {
 		t.Fatalf("All values shows no row for %q", key)
 	}
 	return r
+}
+
+// groupKeyOf returns the list's key of the group listing the token
+// named key, failing t where none does.
+func (a *allValues) groupKeyOf(t *testing.T, key string) widget.Key {
+	t.Helper()
+	for _, k := range a.keys {
+		if slices.Contains(a.items[k].keys, key) {
+			return k
+		}
+	}
+	t.Fatalf("All values lists no %q", key)
+	return ""
 }
 
 // rowsBuilt returns every row All values has built.

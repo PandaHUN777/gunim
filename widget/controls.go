@@ -29,7 +29,8 @@ type toggle struct {
 	click Clicker
 	size  geom.Size
 	text  shapedText
-	ell   shapedText
+	// full is how wide the control is with its label whole.
+	full float32
 	// checked is the state: ticked, or on.
 	checked bool
 }
@@ -78,6 +79,11 @@ func (t *toggle) flip(n gunim.Node, u *gunim.UI) {
 
 // handle is the Handle both controls share; n is the control itself.
 func (t *toggle) handle(n gunim.Node, e input.Event, u *gunim.UI) bool {
+	// A label cut short where it is laid out shows whole in the tooltip.
+	t.whole = ""
+	if box, ok := u.Bounds(n); ok && box.Size().W < t.full-0.5 {
+		t.whole = t.Label
+	}
 	t.showTip(e, u, n)
 	th := u.Theme()
 	if t.Disabled {
@@ -134,18 +140,19 @@ func (t *toggle) layout(c gunim.Constraints, f gunim.Frame, mark geom.Size) geom
 		h = max(h, run.Height())
 	}
 	t.size = c.Constrain(geom.Sz(w, max(h, ControlHeight.Get(f.Theme))))
+	t.full = w
 	return t.size
 }
 
 // paintLabel draws the label after the control's mark, which is mark
-// wide, cut with an ellipsis where the box is too narrow for it.
+// wide, fading out over [TextFade] where the box is too narrow for it.
 func (t *toggle) paintLabel(p *paint.Painter, f gunim.Frame, box geom.Size, mark float32) {
 	x := mark + ControlGap.Get(f.Theme)
 	if t.Label == "" || x >= box.W {
 		return
 	}
-	run := fitRun(t.text.shape(faceIn(Font, f.Theme), t.Label, TextSize.Get(f.Theme)), &t.ell, box.W-x)
-	run.Paint(p, geom.Pt(x, (box.H-run.Height())/2), Ink.Get(f.Theme))
+	run := t.text.shape(faceIn(Font, f.Theme), t.Label, TextSize.Get(f.Theme))
+	run.PaintFaded(p, geom.Pt(x, (box.H-run.Height())/2), Ink.Get(f.Theme), box.W-x, TextFade.Get(f.Theme))
 }
 
 // Checkbox is a box that is ticked or not, with a label.
@@ -153,7 +160,8 @@ func (t *toggle) paintLabel(p *paint.Painter, f gunim.Frame, box geom.Size, mark
 // The tick draws itself in, short stroke then long, as the box fills
 // with the accent colour; hover warms the border, a press squashes the
 // box, and focus fades a ring in around it. A click anywhere on the
-// checkbox or its label flips it, and so does Space.
+// checkbox or its label flips it, and so does Space. A label cut short
+// fades out where it is cut, and shows whole in a tooltip.
 type Checkbox struct{ toggle }
 
 // NewCheckbox returns an unticked checkbox.
@@ -215,7 +223,8 @@ func (c *Checkbox) Paint(p *paint.Painter, f gunim.Frame, box geom.Size, _ gunim
 //
 // The knob springs across and the track fills with the accent colour;
 // pressing stretches the knob, the way a finger flattens it. A click or
-// Space flips it.
+// Space flips it. A label cut short fades out where it is cut, and
+// shows whole in a tooltip.
 type Switch struct{ toggle }
 
 // NewSwitch returns a switch that is off.
