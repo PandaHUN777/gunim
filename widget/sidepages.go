@@ -267,7 +267,8 @@ func (s *SidePages) Children() []gunim.Node { return []gunim.Node{s.side, s.line
 // list is [SideWidth] wide down the left, the line between gaps, and the
 // page in the rest. Narrow, the list takes the whole width, and the page
 // under its bar stands to its right, out of sight, or over it as far as
-// it has slid in. Between the two, everything glides.
+// it has slid in. Between the two, everything glides, and the keyboard
+// follows to what shows ([SidePages.keyboardFollows]).
 func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Children) geom.Size {
 	th := f.Theme
 	full, h := c.Max.W, c.Max.H
@@ -277,6 +278,9 @@ func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childr
 		// Going narrow with a page shown, the page stays in sight, over
 		// the list.
 		s.open = true
+	}
+	if s.laid && was != s.isNarrow {
+		s.keyboardFollows(f.UI())
 	}
 	if s.laid {
 		s.narrow.Animate(anim.OnOff(s.isNarrow), Quick.Get(th))
@@ -331,6 +335,34 @@ func (s *SidePages) Layout(c gunim.Constraints, f gunim.Frame, kids gunim.Childr
 		}
 	}
 	return c.Max
+}
+
+// keyboardFollows keeps the keyboard on what shows as the side pages go
+// narrow or wide. Going narrow with the page shown over the list, a
+// keyboard in the list goes to Back; going wide, Back hides, and a
+// keyboard on it comes to the list, its cursor on the row whose page
+// shows. u may be nil.
+func (s *SidePages) keyboardFollows(u *gunim.UI) {
+	if u == nil {
+		return
+	}
+	switch {
+	case s.isNarrow && s.open && u.HasFocus(s.side):
+		u.Focus(s.back)
+	case !s.isNarrow && u.HasFocus(s.top):
+		s.listFocus(u)
+	}
+}
+
+// listFocus puts the keyboard on the list, its cursor on the row whose
+// page shows, or else the row selected.
+func (s *SidePages) listFocus(u *gunim.UI) {
+	at := s.shownAt
+	if s.index(at) < 0 {
+		at = s.Selected()
+	}
+	s.list.SetCursor(at, u)
+	u.Focus(s.list)
 }
 
 // lerp is a to b, t of the way.
@@ -410,12 +442,7 @@ func (s *SidePages) SetPageOpen(on bool, u *gunim.UI) {
 		u.Focus(s.back)
 		return
 	}
-	at := s.shownAt
-	if s.index(at) < 0 {
-		at = s.Selected()
-	}
-	s.list.SetCursor(at, u)
-	u.Focus(s.list)
+	s.listFocus(u)
 }
 
 // TakesBack implements [gunim.BackTaker]: while a page is open over the

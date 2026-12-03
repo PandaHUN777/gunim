@@ -209,3 +209,30 @@ func TestSidePagesANewPageTakesTheKeyboardFromTheOld(t *testing.T) {
 		t.Fatalf("the page holding the keyboard went, and the keyboard is on %T, want Back", u.Focused())
 	}
 }
+
+// Going narrow with the keyboard on the list, the page shown slides over
+// the list and the keyboard goes with it to Back; going wide again, Back
+// hides and the keyboard comes back to the list, on the row whose page
+// shows.
+func TestSidePagesResizingKeepsTheKeyboardOnWhatShows(t *testing.T) {
+	s, fr, _, u, run := stageSideAt(t, 800)
+	s.SetSelected("b", u)
+	s.Show(newSpot(400, 300), "b", u)
+	u.Focus(s.list)
+	run(30)
+	fr.size = geom.Sz(480, 600)
+	u.Invalidate()
+	run(60)
+	if u.Focused() != s.back {
+		t.Fatalf("gone narrow, the keyboard on %T, want Back", u.Focused())
+	}
+	fr.size = geom.Sz(800, 600)
+	u.Invalidate()
+	run(60)
+	if u.Focused() != s.list {
+		t.Fatalf("gone wide, the keyboard on %T, want the list", u.Focused())
+	}
+	if k, _ := s.list.Cursor(); k != "b" {
+		t.Fatalf("gone wide, the list's cursor on %q, want b", k)
+	}
+}
