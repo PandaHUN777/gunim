@@ -675,7 +675,10 @@ job of its own runs. `example/notify` shows both.
 screenshots, recordings, the picture in Recents and screens cast, and
 clear of other apps' windows over it. A `Secret` field asks the keyboard
 to learn nothing, and `UI.SetClipboardSensitive` marks what it copies.
-`example/secret` shows them.
+`example/secret` shows them. On Windows `Client.Secure(true)` keeps the
+window out of screenshots, recordings and shared screens too; other
+programs' windows can still be drawn over it there. Linux and
+macOS have no such rule, and it returns `driver.ErrNoSecurer` there.
 
 `App.ConfirmPerson` asks, with Android's own prompt, whether it is the
 user who holds the phone: by a finger, a face, or the PIN, pattern or
