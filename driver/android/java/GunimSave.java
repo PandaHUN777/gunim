@@ -28,10 +28,12 @@ final class GunimSave {
 	private static final class Open {
 		final ParcelFileDescriptor file;
 		final ContentProviderClient by;
+		final Uri at;
 
-		Open(ParcelFileDescriptor file, ContentProviderClient by) {
+		Open(ParcelFileDescriptor file, ContentProviderClient by, Uri at) {
 			this.file = file;
 			this.by = by;
+			this.at = at;
 		}
 	}
 
@@ -226,7 +228,7 @@ final class GunimSave {
 			}
 			int fd = ParcelFileDescriptor.dup(file.getFileDescriptor()).detachFd();
 			long id = last.incrementAndGet();
-			open.put(id, new Open(file, by));
+			open.put(id, new Open(file, by, u));
 			file = null;
 			by = null;
 			return fd + " " + id;
@@ -253,9 +255,11 @@ final class GunimSave {
 	 * ended. What is handed over through a pipe is another application's to
 	 * keep, after this has closed it, and a word that it took all of it
 	 * says nothing of that: it may store it, or send it on, later. So that
-	 * one may not be kept, unless a word says that it failed.
+	 * one may not be kept, unless a word says that it failed. One of
+	 * size bytes on a disk is kept once its provider has taken in that it
+	 * was closed.
 	 */
-	static String finish(long id, boolean piped) {
+	static String finish(long id, boolean piped, long size) {
 		Open o = open.remove(id);
 		if (o == null) {
 			return FAILED;
@@ -264,13 +268,58 @@ final class GunimSave {
 			if (piped) {
 				return GunimStreams.closeAndHear(o.file, WAIT) ? FAILED : MAYBE;
 			}
+			long closed = System.currentTimeMillis();
 			o.file.close();
+			settle(o.at, size, closed);
 			return KEPT;
 		} catch (IOException | RuntimeException e) {
 			return FAILED;
 		} finally {
 			o.by.close();
 		}
+	}
+
+	// SETTLE is how long settle waits at most for a download to show its
+	// size, and SETTLED how long it waits after that, in milliseconds.
+	private static final int SETTLE = 10000, SETTLED = 1000;
+
+	// DOWNLOADS is the authority of the provider of Android's Downloads.
+	private static final String DOWNLOADS = "com.android.providers.downloads.documents";
+
+	/**
+	 * settle waits until Android's provider of Downloads has taken in that
+	 * one of its own downloads, at u, was closed at closed with size bytes.
+	 * It does so later, on a thread of its own: it records the size and the
+	 * time, and then gives the media store the file's path as it read it
+	 * from its records. A rename meanwhile is taken back, as the media store
+	 * moves the file to that path, and the file keeps the name it had while
+	 * it was written. So this waits until the size and the time show, and a
+	 * while after that, for the rest.
+	 */
+	private static void settle(Uri u, long size, long closed) {
+		if (!DOWNLOADS.equals(u.getAuthority()) || DocumentsContract.isTreeUri(u)) {
+			return;
+		}
+		try {
+			if (!DocumentsContract.getDocumentId(u).matches("[0-9]+")) {
+				// A file of the media store's, or one by its path, has none of it.
+				return;
+			}
+		} catch (RuntimeException e) {
+			return;
+		}
+		with(u, "", (r, by) -> {
+			long end = android.os.SystemClock.uptimeMillis() + SETTLE;
+			while (android.os.SystemClock.uptimeMillis() < end) {
+				String n = column(r, u, Document.COLUMN_SIZE), at = column(r, u, Document.COLUMN_LAST_MODIFIED);
+				if (n != null && at != null && Long.parseLong(n) == size && Long.parseLong(at) >= closed) {
+					break;
+				}
+				Thread.sleep(50);
+			}
+			Thread.sleep(SETTLED);
+			return "";
+		});
 	}
 
 	/** abandon closes the document kept as id, and says so to whoever keeps it. */

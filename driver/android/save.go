@@ -282,7 +282,7 @@ func (d *document) finish(n int64) error {
 	if disk {
 		piped = ""
 	}
-	switch save(saveFinish, id, piped) {
+	switch save(saveFinish, id, piped, strconv.FormatInt(n, 10)) {
 	case "1":
 		return nil
 	case "?":

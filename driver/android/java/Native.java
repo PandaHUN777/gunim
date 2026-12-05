@@ -518,7 +518,7 @@ public final class Native {
 		case 0:
 			return GunimSave.open(a);
 		case 1:
-			return GunimSave.finish(Long.parseLong(a), !b.isEmpty());
+			return GunimSave.finish(Long.parseLong(a), !b.isEmpty(), c.isEmpty() ? -1 : Long.parseLong(c));
 		case 2:
 			GunimSave.abandon(Long.parseLong(a));
 			return "";
