@@ -1197,6 +1197,13 @@ func (r *Renderer) releaseCells() {
 		g.DeleteBuffer(s.vbo)
 		g.DeleteVertexArray(s.vao)
 	}
+	if s.begun != 0 {
+		// Begun, as a page warms up, and never drawn with: the program
+		// and its shaders are still waiting for cellsReady.
+		g.DeleteProgram(s.begun)
+		g.DeleteShader(s.vert)
+		g.DeleteShader(s.frag)
+	}
 	if s.tex != 0 {
 		g.DeleteTexture(s.tex)
 	}
