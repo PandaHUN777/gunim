@@ -26,6 +26,26 @@ func alive(pid int) bool {
 	return code == 259
 }
 
+// started returns when the process numbered pid started, in
+// nanoseconds since 1970, or zero where it cannot be read. Windows gives
+// a number to a new process soon after the one that had it ends: the
+// time tells the two apart.
+func started(pid int) int64 {
+	if pid <= 0 {
+		return 0
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return 0
+	}
+	return created.Nanoseconds()
+}
+
 var allowSetForegroundWindow = windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow")
 
 // letToFront lets the process numbered pid bring its windows to the

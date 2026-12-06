@@ -3,8 +3,10 @@ package single
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -79,6 +81,27 @@ func dropped(conn net.Conn, within time.Duration) bool {
 	}
 }
 
+// proveTo proves the token to the one running on conn, as a copy
+// handing over does, up to where the Handover goes.
+func proveTo(t *testing.T, conn net.Conn, token string) {
+	t.Helper()
+	ours := bytes.Repeat([]byte{7}, nonceSize)
+	if _, err := conn.Write([]byte(helloStart + hex.EncodeToString(ours) + helloEnd)); err != nil {
+		t.Fatal(err)
+	}
+	answer := make([]byte, answerSize)
+	if _, err := io.ReadFull(conn, answer); err != nil {
+		t.Fatal(err)
+	}
+	theirs, ok := checkAnswer(string(answer), token, ours)
+	if !ok {
+		t.Fatalf("the one running answered %q", answer)
+	}
+	if _, err := conn.Write(append(mac(token, handingMark, theirs), '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // heapGrowth runs f and returns how far the heap in use grew, at its
 // peak, above where it was before.
 func heapGrowth(f func()) uint64 {
@@ -117,13 +140,14 @@ func setTimes(t *testing.T, prove, read time.Duration) {
 	t.Cleanup(func() { proveTime, readTime = wasProve, wasRead })
 }
 
-// A line longer than maxLine, after the token, is dropped as soon as it
+// A line longer than maxLine, after the proof, is dropped as soon as it
 // passes the limit, not read to its end.
 func TestAnOverLongLineIsDropped(t *testing.T) {
 	dir := t.TempDir()
 	startOne(t, dir, true)
 	conn := dialOne(t, dir)
-	go flood(conn, []byte(`{"token":"`+runningOf(t, dir).Token+`","args":["`), time.Now().Add(10*time.Second))
+	proveTo(t, conn, runningOf(t, dir).Token)
+	go flood(conn, []byte(`{"args":["`), time.Now().Add(10*time.Second))
 	if !dropped(conn, readTime/2) {
 		t.Fatalf("a line longer than %d bytes was still read after %v", maxLine, readTime/2)
 	}
@@ -161,8 +185,8 @@ func TestATooLongHandoverIsRefusedPlainly(t *testing.T) {
 	}
 }
 
-// A connection that does not start with the token is dropped as soon
-// as its start is read, without waiting for the rest of its line.
+// A connection that does not start with a hello is dropped as soon as
+// its start is read, without waiting for the rest of its line.
 func TestAWrongStartIsDroppedAtOnce(t *testing.T) {
 	setTimes(t, 2*time.Second, 2*time.Second)
 	dir := t.TempDir()
@@ -172,11 +196,11 @@ func TestAWrongStartIsDroppedAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !dropped(conn, time.Second) {
-		t.Fatal("a line without the token was still read after 1s")
+		t.Fatal("a line without a hello was still read after 1s")
 	}
 }
 
-// Lines without the token are dropped before they are decoded, so many
+// Lines without the proof are dropped before they are decoded, so many
 // of them hold almost no memory.
 func TestATokenlessLineIsNotDecoded(t *testing.T) {
 	dir := t.TempDir()
@@ -207,13 +231,13 @@ func TestATokenlessLineIsNotDecoded(t *testing.T) {
 	})
 	const bound = 32 << 20
 	if grew > bound {
-		t.Errorf("%d connections sending lines without the token grew the heap by %d MiB, over %d MiB",
+		t.Errorf("%d connections sending lines without the proof grew the heap by %d MiB, over %d MiB",
 			conns, grew>>20, bound>>20)
 	}
 }
 
 // A connection that sends nothing, or a byte at a time, is dropped
-// after proveTime, and one that has shown the token after readTime.
+// after proveTime, and one that has proved the token after readTime.
 func TestASlowSenderIsDropped(t *testing.T) {
 	setTimes(t, 200*time.Millisecond, 2*time.Second)
 	dir := t.TempDir()
@@ -235,17 +259,15 @@ func TestASlowSenderIsDropped(t *testing.T) {
 		}
 	}
 	shown := dialOne(t, dir)
-	if _, err := shown.Write([]byte(`{"token":"` + runningOf(t, dir).Token + `"`)); err != nil {
-		t.Fatal(err)
-	}
+	proveTo(t, shown, runningOf(t, dir).Token)
 	go trickle(shown)
 	start := time.Now()
 	if !dropped(shown, readTime+time.Second) || time.Since(start) < readTime/2 {
-		t.Errorf("a slow sender with the token was dropped after %v, not %v", time.Since(start), readTime)
+		t.Errorf("a slow sender that proved the token was dropped after %v, not %v", time.Since(start), readTime)
 	}
 }
 
-// Connections that hold the one running without the token do not keep
+// Connections that hold the one running without the proof do not keep
 // a real handover out.
 func TestIdleConnectionsDoNotBlockAHandover(t *testing.T) {
 	dir := t.TempDir()
@@ -287,7 +309,7 @@ func TestIdleConnectionsDoNotBlockAHandover(t *testing.T) {
 	}
 }
 
-// Many connections that flood the one running without the token hold
+// Many connections that flood the one running without the proof hold
 // almost no memory, and a handover after them is still taken.
 func TestManyConnectionsKeepMemoryBounded(t *testing.T) {
 	dir := t.TempDir()
