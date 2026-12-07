@@ -268,3 +268,22 @@ func TestGlyphsInCellsDrawAsText(t *testing.T) {
 		}
 	}
 }
+
+// A renderer released before it ever drew cells deletes the program it
+// began for them, as a page's does, which begins it while it loads.
+func TestCellsBegunAndNeverDrawnAreDeleted(t *testing.T) {
+	r, done := hiddenGL(t)
+	defer done()
+	r.beginCells()
+	prog := r.cellsState.begun
+	if prog == 0 || !r.GL.IsProgram(prog) {
+		t.Fatal("no program was begun")
+	}
+	r.releaseCells()
+	if r.GL.IsProgram(prog) {
+		t.Error("the program begun for cells is still there")
+	}
+	if s := r.cellsState; s.begun != 0 || s.vert != 0 || s.frag != 0 {
+		t.Errorf("released, cells still hold %d, %d, %d", s.begun, s.vert, s.frag)
+	}
+}
