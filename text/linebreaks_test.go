@@ -67,3 +67,39 @@ func TestLayoutSurvivesOddText(t *testing.T) {
 		}
 	}
 }
+
+func TestInformationSeparatorsEndParagraphs(t *testing.T) {
+	f := Default()
+	style := Style{Size: 16}
+	for _, tc := range []struct {
+		name string
+		sep  rune
+	}{
+		{"file", '\x1c'},
+		{"group", '\x1d'},
+		{"record", '\x1e'},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := "abc" + string(tc.sep) + "אבג"
+			p := f.Layout(s, style, 0)
+			if len(p.Lines) != 2 {
+				t.Fatalf("U+%04X: got %d lines, want 2", tc.sep, len(p.Lines))
+			}
+			for i, want := range [][2]int{{0, 3}, {4, 7}} {
+				line := p.Lines[i]
+				if got := [2]int{line.Run.Start, line.Run.End}; got != want {
+					t.Errorf("line %d bounds = %v, want %v", i, got, want)
+				}
+				if line.RightToLeft != (i == 1) {
+					t.Errorf("line %d has RightToLeft=%v", i, line.RightToLeft)
+				}
+			}
+			got := f.Shape("abc"+string(tc.sep)+"def", style.Size)
+			want := f.Shape("abc def", style.Size)
+			if len(got.Glyphs) != len(want.Glyphs) || got.Advance != want.Advance {
+				t.Errorf("Shape with U+%04X = %d glyphs at %g, want %d at %g", tc.sep,
+					len(got.Glyphs), got.Advance, len(want.Glyphs), want.Advance)
+			}
+		})
+	}
+}

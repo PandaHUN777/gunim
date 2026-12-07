@@ -714,11 +714,11 @@ func splitLines(s string) (lines [][]rune, seps []int) {
 	return append(lines, runes[start:]), append(seps, 0)
 }
 
-// isLineBreak reports whether r ends a line: a newline, a carriage return, a next line, or a line or paragraph
-// separator.
+// isLineBreak reports whether r ends a line, including the three information separators
+// that the Unicode bidi algorithm treats as paragraph boundaries.
 func isLineBreak(r rune) bool {
 	switch r {
-	case '\n', '\r', '\u0085', ' ', ' ':
+	case '\n', '\r', '\u0085', '\x1c', '\x1d', '\x1e', ' ', ' ':
 		return true
 	}
 	return false
