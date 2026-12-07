@@ -1,0 +1,337 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Sharing mockup</title>
+<style>
+@font-face { font-family: "InterLocal"; src: url(../../../text/fonts/Inter-Regular.ttf); font-weight: 400; }
+@font-face { font-family: "InterLocal"; src: url(../../../text/fonts/Inter-SemiBold.ttf); font-weight: 600; }
+@font-face { font-family: "MonoLocal"; src: url(fonts/DejaVuSansMono.ttf); }
+
+:root {
+  --win: #111318;
+  --side: #15171d;
+  --panel: #1a1d24;
+  --raised: #20242d;
+  --hover: #262a34;
+  --field: #0f1115;
+  --line: #262a33;
+  --line-strong: #323844;
+  --ink: #e8eaef;
+  --ink-2: #a2a8b5;
+  --ink-3: #7b8291;
+  --accent: #5b8cff;
+  --accent-ink: #9dbbff;
+  --accent-soft: rgba(91, 140, 255, 0.14);
+  --green: #3fbf7f;
+  --green-soft: rgba(63, 191, 127, 0.13);
+  --amber: #e5a54b;
+  --amber-soft: rgba(229, 165, 75, 0.14);
+  --red: #ef5b52;
+  --red-soft: rgba(239, 91, 82, 0.12);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--win); }
+body {
+  width: 1280px; height: 940px; overflow: hidden;
+  font-family: InterLocal; font-size: 13px; line-height: 18px; color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.i.s14 { width: 14px; height: 14px; }
+svg.i.s12 { width: 12px; height: 12px; stroke-width: 2; }
+.row { display: flex; align-items: center; }
+.grow { flex: 1; }
+
+/* Title bar */
+.titlebar { height: 40px; display: flex; align-items: center; padding: 0 10px 0 8px; gap: 6px; background: var(--win); border-bottom: 1px solid var(--line); }
+.tb-btn { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
+.tab { height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; border-radius: 7px; color: var(--ink-2); }
+.tab.on { background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.tab .x { color: var(--ink-3); width: 18px; height: 18px; display: grid; place-items: center; border-radius: 4px; }
+.pill { height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-radius: 12px; font-size: 12px; color: var(--ink-2); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); }
+.pill.live { color: var(--green); background: var(--green-soft); box-shadow: none; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+
+/* Layout */
+.body { display: flex; height: 900px; }
+.side { width: 252px; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 10px 12px; }
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+
+/* Sidebar */
+.brand { display: flex; gap: 10px; align-items: center; padding: 2px 6px 14px; }
+.brand-mark { width: 34px; height: 34px; border-radius: 9px; background: linear-gradient(180deg, #3d6fe0, #2b55c0); display: grid; place-items: center; color: #fff; }
+.brand-name { font-size: 15px; font-weight: 600; line-height: 20px; }
+.brand-sub { font-size: 12px; color: var(--ink-3); line-height: 16px; }
+.search { height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 8px 0 10px; border-radius: 8px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-3); margin: 0 2px 14px; }
+.kbd { font-size: 11px; line-height: 16px; padding: 0 5px; border-radius: 4px; color: var(--ink-3); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.group { display: flex; align-items: center; height: 28px; padding: 0 8px; color: var(--ink-3); font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
+.group .add { margin-left: auto; color: var(--ink-3); }
+.item { height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 8px; border-radius: 7px; color: var(--ink-2); }
+.item .ic { color: var(--ink-3); }
+.item.sel { background: var(--accent-soft); color: var(--ink); }
+.item.sel .ic { color: var(--accent-ink); }
+.item .meta { margin-left: auto; }
+.sub { display: flex; align-items: center; gap: 10px; padding: 4px 8px 4px 34px; color: var(--ink-2); }
+.avatar { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 600; color: #fff; flex: none; }
+.sub .t { line-height: 16px; }
+.sub .t small { display: block; font-size: 12px; line-height: 14px; color: var(--ink-3); }
+.badge { height: 20px; display: inline-flex; align-items: center; gap: 5px; padding: 0 7px; border-radius: 10px; font-size: 11px; font-weight: 600; }
+.badge.green { color: var(--green); background: var(--green-soft); }
+.badge.amber { color: var(--amber); background: var(--amber-soft); }
+.badge.muted { color: var(--ink-3); background: rgba(255,255,255,0.05); font-weight: 400; }
+.count { min-width: 20px; height: 18px; border-radius: 9px; padding: 0 6px; font-size: 11px; color: var(--ink-2); background: rgba(255,255,255,0.06); display: inline-grid; place-items: center; }
+.gap { height: 10px; }
+.stop { margin-top: auto; height: 34px; border-radius: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--red); box-shadow: inset 0 0 0 1px #4a2e30; font-weight: 600; }
+
+/* Main header */
+.head { padding: 20px 28px 0; }
+.title-row { display: flex; align-items: center; gap: 12px; }
+h1 { margin: 0; font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -0.01em; }
+.status { margin-top: 4px; display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
+.status .dot { color: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+.status b { font-weight: 600; color: var(--ink); }
+.sep { color: var(--ink-3); }
+
+.switch { width: 36px; height: 20px; border-radius: 10px; background: #3a3f4b; position: relative; flex: none; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.35); }
+.switch.on { background: var(--accent); }
+.switch.on::after { left: 18px; }
+
+.btn { height: 32px; display: inline-flex; align-items: center; gap: 7px; padding: 0 12px; border-radius: 8px; background: var(--raised); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-strong); font-weight: 600; white-space: nowrap; }
+.btn .i { color: var(--ink-2); }
+.btn.ghost { background: transparent; box-shadow: none; color: var(--ink-2); font-weight: 400; }
+.btn.primary { background: var(--accent); box-shadow: none; color: #fff; }
+.btn.icon { width: 32px; padding: 0; justify-content: center; }
+.btn.small { height: 28px; padding: 0 10px; border-radius: 7px; }
+
+.tabs { display: flex; gap: 22px; margin-top: 16px; border-bottom: 1px solid var(--line); padding: 0 28px; }
+.utab { height: 38px; display: flex; align-items: center; gap: 7px; color: var(--ink-2); position: relative; }
+.utab.on { color: var(--ink); font-weight: 600; }
+.utab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 1px; background: var(--accent); }
+
+/* Content */
+.scroll { flex: 1; overflow: hidden; padding: 20px 28px 32px; position: relative; }
+.section { display: grid; grid-template-columns: 220px 1fr; gap: 28px; padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.section:last-child { border-bottom: 0; }
+.sec-title { font-weight: 600; font-size: 15px; line-height: 20px; }
+.sec-desc { margin-top: 4px; color: var(--ink-3); line-height: 18px; }
+
+.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.choice { border-radius: 10px; padding: 12px 14px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); display: flex; gap: 12px; }
+.choice.on { background: linear-gradient(0deg, var(--accent-soft), var(--accent-soft)), var(--panel); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.choice .ico { width: 30px; height: 30px; border-radius: 8px; background: var(--raised); display: grid; place-items: center; color: var(--ink-2); flex: none; }
+.choice.on .ico { background: rgba(91,140,255,0.22); color: var(--accent-ink); }
+.choice .ct { font-weight: 600; }
+.choice .cd { color: var(--ink-2); margin-top: 2px; font-size: 12px; line-height: 17px; }
+.radio { width: 16px; height: 16px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--line-strong); margin-left: auto; flex: none; }
+.radio.on { box-shadow: inset 0 0 0 5px var(--accent); background: #fff; }
+
+.field-label { font-size: 12px; color: var(--ink-2); margin: 14px 0 6px; }
+.select { height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 12px; border-radius: 8px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.select .i { color: var(--ink-3); }
+.select .hint { color: var(--ink-3); margin-left: auto; }
+
+.opt { display: flex; gap: 12px; padding: 10px 0; }
+.opt + .opt { border-top: 1px solid var(--line); }
+.check { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1.5px var(--line-strong); display: grid; place-items: center; flex: none; margin-top: 1px; color: #fff; }
+.check.on { background: var(--accent); box-shadow: none; }
+.opt .ot { font-weight: 600; }
+.opt .od { color: var(--ink-3); margin-top: 2px; }
+.opt .oa { margin-left: auto; display: flex; gap: 8px; align-items: center; align-self: center; }
+
+.chips { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.chip { height: 28px; display: inline-flex; align-items: center; gap: 7px; padding: 0 6px 0 4px; border-radius: 14px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
+.chip .x { color: var(--ink-3); width: 18px; height: 18px; display: grid; place-items: center; }
+.chip.add { padding: 0 10px 0 8px; color: var(--ink-2); background: transparent; box-shadow: inset 0 0 0 1px var(--line-strong); }
+
+.code-box { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.code { font-family: MonoLocal; font-size: 15px; letter-spacing: 0.04em; height: 28px; display: inline-flex; align-items: center; padding: 0 10px; border-radius: 8px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); }
+.tip-wrap { position: relative; }
+.tooltip { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); background: #2e3440; color: #e8eaef; box-shadow: 0 0 0 1px #3d4452, 0 6px 16px rgba(0,0,0,.45) !important; font-size: 12px; line-height: 16px; padding: 5px 8px; border-radius: 6px; white-space: nowrap; display: flex; align-items: center; gap: 6px; box-shadow: 0 6px 16px rgba(0,0,0,.4); }
+.tooltip.tip-r { left: auto; right: 0; transform: none; }
+.tooltip.tip-r::after { left: auto; right: 22px; }
+.tooltip::after { content: ""; position: absolute; top: 100%; left: 50%; margin-left: -5px; border: 5px solid transparent; border-top-color: #2e3440; }
+
+.slider-row { display: flex; align-items: center; gap: 14px; margin-top: 4px; }
+.slider { flex: 1; height: 20px; position: relative; }
+.slider .track { position: absolute; left: 0; right: 0; top: 8px; height: 4px; border-radius: 2px; background: var(--line-strong); }
+.slider .fill { position: absolute; left: 0; width: 34%; top: 8px; height: 4px; border-radius: 2px; background: var(--accent); }
+.slider .knob { position: absolute; left: calc(34% - 9px); top: 1px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.45), 0 0 0 4px rgba(91,140,255,0.2); }
+.ticks { position: relative; height: 16px; color: var(--ink-3); font-size: 12px; margin-top: 6px; margin-right: 74px; }
+.ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.ticks span:first-child { transform: none; } .ticks span:last-child { transform: translateX(-100%); }
+.tick { position: absolute; top: 14px; width: 2px; height: 6px; margin-left: -1px; border-radius: 1px; background: #4a5160; }
+.value { width: 60px; height: 30px; font-weight: 600; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+
+.seg { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+.seg span { height: 26px; padding: 0 14px; display: flex; align-items: center; gap: 6px; border-radius: 6px; color: var(--ink-2); }
+.seg span.on { background: #343944; color: #f2f3f5; box-shadow: 0 1px 2px rgba(0,0,0,.4), inset 0 0 0 1px #454b58; font-weight: 600; }
+
+.table { margin-top: 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.tr { display: grid; grid-template-columns: 1fr 120px 110px 36px; align-items: center; height: 40px; padding: 0 8px 0 12px; }
+.tr + .tr { border-top: 1px solid var(--line); }
+.tr.th { height: 32px; background: var(--panel); color: var(--ink-3); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.who { display: flex; align-items: center; gap: 10px; }
+.mut { color: var(--ink-2); }
+.num { font-variant-numeric: tabular-nums; }
+
+/* Footer */
+.footer { height: 56px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 28px; background: var(--side); }
+.footer .note { color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+.footer .note .dot { color: var(--amber); }
+
+/* Menu */
+.menu { position: absolute; top: 96px; right: 28px; width: 236px; padding: 5px; border-radius: 10px; background: #252a34; box-shadow: 0 0 0 1px #3a404d, 0 16px 40px rgba(0,0,0,.6), 0 2px 6px rgba(0,0,0,.4); z-index: 10; }
+.mi { height: 32px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border-radius: 6px; color: var(--ink); }
+.mi .i { color: var(--ink-2); }
+.mi.hot { background: var(--accent-soft); }
+.mi .k { margin-left: auto; color: var(--ink-3); font-size: 12px; }
+.mi.danger, .mi.danger .i { color: var(--red); }
+.mh { padding: 8px 10px 4px; font-size: 11px; color: var(--ink-3); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.msep { height: 1px; background: var(--line); margin: 5px 4px; }
+</style>
+</head>
+<body>
+<div class="titlebar">
+  <div class="tb-btn"><svg class="i" data-i="square-terminal"></svg></div>
+  <div class="tab"><svg class="i s14" data-i="terminal"></svg>~/src/gunim</div>
+  <div class="tab on"><svg class="i s14" data-i="share-2"></svg>Sharing<span class="x"><svg class="i s12" data-i="x"></svg></span></div>
+  <div class="tb-btn"><svg class="i s14" data-i="plus"></svg></div>
+  <div class="grow"></div>
+  <div class="pill"><svg class="i s12" data-i="radio-tower"></svg>Remote access · 1</div>
+  <div class="pill live"><span class="dot"></span>Sharing · 1 on</div>
+</div>
+
+<div class="body">
+  <aside class="side">
+    <div class="brand">
+      <div class="brand-mark"><svg class="i" data-i="share-2"></svg></div>
+      <div><div class="brand-name">Sharing</div><div class="brand-sub">2 ways in on · 2 people in</div></div>
+    </div>
+    <div class="search"><svg class="i s14" data-i="search"></svg><span class="grow">Search shares</span><span class="kbd">Ctrl K</span></div>
+
+    <div class="group">Shares<svg class="i s14 add" data-i="plus"></svg></div>
+    <div class="item"><svg class="i ic" data-i="monitor"></svg>Everything<span class="meta badge green"><span class="dot"></span>1 in</span></div>
+    <div class="item sel"><svg class="i ic" data-i="share-2"></svg>Pair work<span class="meta badge amber">Anna in</span></div>
+    <div class="sub"><span class="avatar" style="background:#b4588c">AB</span><span class="t">Anna Berg<small>since 15:23 · via relay</small></span></div>
+    <div class="item"><svg class="i ic" data-i="share-2"></svg>Demo for Kim<span class="meta badge muted">Off</span></div>
+    <div class="item"><svg class="i ic" data-i="globe"></svg>Window links</div>
+    <div class="item"><svg class="i ic" data-i="bot"></svg>Share with an agent</div>
+    <div class="gap"></div>
+    <div class="group">People<svg class="i s14 add" data-i="plus"></svg></div>
+    <div class="item"><svg class="i ic" data-i="key-round"></svg>marcus@laptop</div>
+    <div class="item"><svg class="i ic" data-i="user"></svg>Anna Berg</div>
+    <div class="gap"></div>
+    <div class="group">Set up</div>
+    <div class="item"><svg class="i ic" data-i="server"></svg>Relays<span class="meta count">2</span></div>
+    <div class="item"><svg class="i ic" data-i="network"></svg>Tunnels with ssh</div>
+    <div class="stop"><svg class="i" data-i="power"></svg>Stop all sharing</div>
+  </aside>
+
+  <main class="main" style="position:relative">
+    <div class="head">
+      <div class="title-row">
+        <h1>Pair work</h1>
+        <span class="badge green"><span class="dot"></span>Live</span>
+        <div class="grow"></div>
+        <span class="mut">Share on</span><div class="switch on"></div>
+        <div class="btn icon" style="margin-left:6px;box-shadow: inset 0 0 0 1px var(--accent)"><svg class="i" data-i="ellipsis"></svg></div>
+      </div>
+      <div class="status"><span class="dot"></span>On through <b>relay.example.com</b><span class="sep">·</span>1 person in<span class="sep">·</span>opened 2 hours ago</div>
+    </div>
+    <div class="tabs">
+      <div class="utab on"><svg class="i s14" data-i="shield-check"></svg>Access</div>
+      <div class="utab"><svg class="i s14" data-i="users"></svg>People<span class="count">1</span></div>
+      <div class="utab"><svg class="i s14" data-i="folder"></svg>What they get</div>
+      <div class="utab"><svg class="i s14" data-i="activity"></svg>Activity</div>
+    </div>
+
+    <div class="scroll">
+      <div class="section">
+        <div><div class="sec-title">Where they reach it</div><div class="sec-desc">How another kakel finds this one.</div></div>
+        <div>
+          <div class="choices">
+            <div class="choice on"><div class="ico"><svg class="i" data-i="radio-tower"></svg></div><div><div class="ct">Through a relay</div><div class="cd">From anywhere. The relay passes bytes along and can't read them.</div></div><div class="radio on"></div></div>
+            <div class="choice"><div class="ico"><svg class="i" data-i="wifi"></svg></div><div><div class="ct">A port on this network</div><div class="cd">Same network, or a VPN such as Tailscale.</div></div><div class="radio"></div></div>
+          </div>
+          <div class="field-label">Relay</div>
+          <div class="select"><svg class="i" data-i="server"></svg>relay.example.com<span class="hint">12 ms · Stockholm</span><svg class="i" data-i="chevron-down"></svg></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div><div class="sec-title">Who may come in</div><div class="sec-desc">Any of these lets a person in. Turn off the ones you don't use.</div></div>
+        <div>
+          <div class="opt" style="padding-top:0">
+            <div class="check on"><svg class="i s12" data-i="check"></svg></div>
+            <div class="grow"><div class="ot">People you know</div><div class="od">Their kakel's key, remembered when you let them in.</div>
+              <div class="chips"><span class="chip"><span class="avatar" style="background:#b4588c">AB</span>Anna Berg<span class="x"><svg class="i s12" data-i="x"></svg></span></span><span class="chip add"><svg class="i s14" data-i="plus"></svg>Add a person</span></div>
+            </div>
+          </div>
+          <div class="opt">
+            <div class="check on"><svg class="i s12" data-i="check"></svg></div>
+            <div class="grow"><div class="ot">A code</div><div class="od">Typed into Connect to Another kakel. Lasts until you make a new one.</div>
+              <div class="code-box"><span class="code">QW7P-3XKD</span>
+                <span class="btn small"><svg class="i s14" data-i="copy"></svg>Copy</span>
+                <span class="btn small"><svg class="i s14" data-i="refresh-cw"></svg>New code</span>
+              </div>
+            </div>
+          </div>
+          <div class="opt">
+            <div class="check on"><svg class="i s12" data-i="check"></svg></div>
+            <div class="grow"><div class="ot">One-time links</div><div class="od">Each lets one person in, once.</div></div>
+            <div class="oa"><span class="tip-wrap"><span class="btn small"><svg class="i s14" data-i="link"></svg>New link</span><span class="tooltip tip-r">Works once, for 15 minutes</span></span></div>
+          </div>
+          <div class="opt">
+            <div class="check on"><svg class="i s12" data-i="check"></svg></div>
+            <div class="grow"><div class="ot">Ask me each time</div><div class="od">kakel asks before anyone gets in, known people too.</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div><div class="sec-title">Links last</div><div class="sec-desc">A link nobody opens stops working after this.</div></div>
+        <div>
+          <div class="slider-row"><div class="slider"><div class="track"></div><div class="fill"></div><div class="tick" style="left:67%"></div><div class="knob"></div></div><div class="value num">15 min</div></div>
+          <div class="ticks"><span style="left:0">1 min</span><span style="left:34%">15 min</span><span style="left:67%">1 hour</span><span style="left:100%">1 day</span></div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div><div class="sec-title">What they get</div><div class="sec-desc">Everything they see, they see live.</div></div>
+        <div>
+          <div class="seg"><span class="on">Everything</span><span>Pick windows</span><span>Read only</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div class="note"><span class="dot"></span>You changed 2 things</div>
+      <div class="grow"></div>
+      <span class="btn ghost">Discard</span>
+      <span class="btn primary">Save changes</span>
+    </div>
+
+    <div class="menu">
+      <div class="mh">Pair work</div>
+      <div class="mi"><svg class="i" data-i="pencil"></svg>Rename<span class="k">F2</span></div>
+      <div class="mi hot"><svg class="i" data-i="link"></svg>Copy invite link<span class="k">Ctrl L</span></div>
+      <div class="mi"><svg class="i" data-i="copy-plus"></svg>Duplicate</div>
+      <div class="mi"><svg class="i" data-i="settings"></svg>Share settings…</div>
+      <div class="msep"></div>
+      <div class="mi danger"><svg class="i" data-i="trash-2"></svg>Delete share</div>
+    </div>
+  </main>
+</div>
+<script src="icons.js"></script>
+<script>
+for (const el of document.querySelectorAll('svg[data-i]')) {
+  el.setAttribute('viewBox', '0 0 24 24');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', ICONS[el.dataset.i] || '');
+  el.appendChild(p);
+}
+</script>
+</body>
+</html>
